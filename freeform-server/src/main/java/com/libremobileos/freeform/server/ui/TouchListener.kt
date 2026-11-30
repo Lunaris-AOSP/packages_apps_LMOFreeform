@@ -69,9 +69,11 @@ class PillGestureController(
     private var startX = 0f
     private var startY = 0f
     private var activeAction: WindowAction? = null
+    private var finishingAction = false
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouch(v: View, event: MotionEvent): Boolean {
+        if (finishingAction) return true
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 startX = event.rawX
@@ -154,6 +156,7 @@ class PillGestureController(
 
     private fun animateClose() {
         val layout = window.freeformLayout ?: return
+        finishingAction = true
         updateAction(WindowAction.Close)
         layout.animate()
             .translationYBy(-dp(24).toFloat())
@@ -162,6 +165,7 @@ class PillGestureController(
             .scaleY(0.01f)
             .setDuration(120L)
             .withEndAction {
+                finishingAction = false
                 resetWindowHostBounds()
                 window.close()
             }
@@ -170,6 +174,7 @@ class PillGestureController(
 
     private fun animateFullscreen() {
         val layout = window.freeformLayout ?: return
+        finishingAction = true
         updateAction(WindowAction.Fullscreen)
         val targetScale = max(layout.scaleX, 1.12f)
         updateWindowHostBounds(targetScale)
@@ -179,6 +184,7 @@ class PillGestureController(
             .scaleY(targetScale)
             .setDuration(90L)
             .withEndAction {
+                finishingAction = false
                 window.enterFullscreen()
                 animateBackToIdle()
             }
@@ -238,7 +244,7 @@ class ScaleTouchListener(private val window: FreeformWindow, private val isRight
             }
             MotionEvent.ACTION_MOVE -> {
                 val xDelta = if (isRight) (event.rawX - startX) else (startX - event.rawX)
-                val yDelta = event.rawY - startY
+                val yDelta = startY - event.rawY
 
                 val currentWidth = layout.layoutParams.width
                 val currentHeight = layout.layoutParams.height
