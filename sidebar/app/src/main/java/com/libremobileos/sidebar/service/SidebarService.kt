@@ -34,7 +34,6 @@ class SidebarService : Service(), SharedPreferences.OnSharedPreferenceChangeList
     private lateinit var viewModel: ServiceViewModel
     private lateinit var windowManager: WindowManager
     private lateinit var iActivityManager: IActivityManager
-    private lateinit var sidebarView: SidebarView
     private lateinit var sharedPrefs: SharedPreferences
     private var userId = 0
     private var serviceStarted = false
@@ -69,14 +68,18 @@ class SidebarService : Service(), SharedPreferences.OnSharedPreferenceChangeList
         }
     }
 
+    private var sidebarView: SidebarView? = null
+
     private val userSwitchObserver = object : UserSwitchObserver() {
         override fun onUserSwitchComplete(newUserId: Int) {
             logger.d("onUserSwitchComplete($userId)")
-            if (!showSideline) return
-            if (newUserId != userId) {
-                removeView(force = true)
-            } else {
-                showView()
+            handler.post {
+                if (!serviceStarted || !showSideline) return@post
+                if (newUserId != userId) {
+                    removeView()
+                } else {
+                    showView()
+                }
             }
         }
     }
@@ -170,24 +173,6 @@ class SidebarService : Service(), SharedPreferences.OnSharedPreferenceChangeList
             UserHandle.USER_ALL
         )
 
-        sidebarView = SidebarView(this@SidebarService, viewModel, object : SidebarView.Callback {
-            override fun onRemove() {
-                logger.d("sidebar view removed")
-                isShowingSidebar = false
-                val masterEnabled = sharedPrefs.getBoolean(SIDELINE, false)
-                val autoEnabled = sharedPrefs.getBoolean(SidebarMonitorService.KEY_AUTO_ENABLED_TEMP, false)
-                val shouldShowService = masterEnabled || autoEnabled
-                
-                logger.d("onRemove - masterEnabled: $masterEnabled, autoEnabled: $autoEnabled, shouldShowService: $shouldShowService, isShowingSideline: $isShowingSideline")
-                
-                val hideOnGameSpace = sharedPrefs.getBoolean(SIDEBAR_HIDE_ON_GAMESPACE, false)
-                if (shouldShowService && isShowingSideline && !(isGameSpaceActive && hideOnGameSpace)) {
-                    sideLineView.animate().cancel()
-                    animateShowSideline()
-                    scheduleAutoHide()
-                }
-            }
-        })
         isShowingSidebar = false
         showSideline = sharedPrefs.getBoolean(SIDELINE, false)
         val autoEnabled = sharedPrefs.getBoolean(SidebarMonitorService.KEY_AUTO_ENABLED_TEMP, false)
@@ -217,17 +202,18 @@ class SidebarService : Service(), SharedPreferences.OnSharedPreferenceChangeList
             updateSidelinePosition()
         }
         if (isShowingSidebar) {
-            sidebarView.updateSidebarPosition()
+            sidebarView?.updateSidebarPosition()
         }
     }
 
     override fun onDestroy() {
         super.onDestroy()
         if (!serviceStarted) return
+        serviceStarted = false
         contentResolver.unregisterContentObserver(gameSpaceObserver)
         sharedPrefs.unregisterOnSharedPreferenceChangeListener(this)
         iActivityManager.unregisterUserSwitchObserver(userSwitchObserver)
-        removeView(force = true)
+        removeView()
         viewModel.destroy()
     }
 
@@ -241,7 +227,7 @@ class SidebarService : Service(), SharedPreferences.OnSharedPreferenceChangeList
                 if (shouldShow) {
                     showView()
                 } else {
-                    removeView(force = true)
+                    removeView()
                 }
             }
             SidebarMonitorService.KEY_AUTO_ENABLED_TEMP -> {
@@ -252,7 +238,7 @@ class SidebarService : Service(), SharedPreferences.OnSharedPreferenceChangeList
                 if (shouldShow) {
                     showView()
                 } else {
-                    removeView(force = true)
+                    removeView()
                 }
             }
             SLIDER_TRANSPARENCY -> {
@@ -287,9 +273,12 @@ class SidebarService : Service(), SharedPreferences.OnSharedPreferenceChangeList
 
     override fun showSidebar() {
         logger.d("showSidebar")
-        sidebarView.showView()
+        if (isShowingSidebar || !isShowingSideline) return
+        val view = createView()
+        sidebarView = view
         isShowingSidebar = true
         animateHideSideline()
+        view.showView()
     }
 
     override fun onSwipeToOpen() {
@@ -368,6 +357,27 @@ class SidebarService : Service(), SharedPreferences.OnSharedPreferenceChangeList
         return sharedPrefs.getInt(SLIDER_WIDTH, SIDELINE_WIDTH)
     }
 
+    private fun createView() =
+        SidebarView(this@SidebarService, viewModel, object : SidebarView.Callback {
+            override fun onRemove() {
+                logger.d("sidebar view removed")
+                sidebarView = null
+                isShowingSidebar = false
+                val masterEnabled = sharedPrefs.getBoolean(SIDELINE, false)
+                val autoEnabled = sharedPrefs.getBoolean(SidebarMonitorService.KEY_AUTO_ENABLED_TEMP, false)
+                val shouldShowService = masterEnabled || autoEnabled
+
+                logger.d("onRemove - masterEnabled: $masterEnabled, autoEnabled: $autoEnabled, shouldShowService: $shouldShowService, isShowingSideline: $isShowingSideline")
+
+                val hideOnGameSpace = sharedPrefs.getBoolean(SIDEBAR_HIDE_ON_GAMESPACE, false)
+                if (shouldShowService && isShowingSideline && !(isGameSpaceActive && hideOnGameSpace)) {
+                    sideLineView.animate().cancel()
+                    animateShowSideline()
+                    scheduleAutoHide()
+                }
+            }
+        })
+
     /**
      * 启动侧边条
      */
@@ -405,15 +415,15 @@ class SidebarService : Service(), SharedPreferences.OnSharedPreferenceChangeList
 
         updateSidelinePosition()
 
-        handler.post {
-            runCatching {
-                windowManager.addView(sideLineView, layoutParams)
-                viewModel.registerCallbacks()
-                isShowingSideline = true
-                scheduleAutoHide()
-            }.onFailure { e ->
-                logger.e("failed to add sideline view: ", e)
-            }
+        isShowingSideline = true
+        runCatching {
+            windowManager.addView(sideLineView, layoutParams)
+        }.onSuccess {
+            viewModel.registerCallbacks()
+            scheduleAutoHide()
+        }.onFailure { e ->
+            logger.e("failed to add sideline view: ", e)
+            isShowingSideline = false
         }
     }
 
@@ -457,23 +467,23 @@ class SidebarService : Service(), SharedPreferences.OnSharedPreferenceChangeList
         }
     }
 
-    private fun removeView(force: Boolean = false) {
-        if (!isShowingSideline && !force) return
-
+    private fun removeView() {
         logger.d("removeView")
         cancelAutoHide()
         viewModel.unregisterCallbacks()
 
-        handler.post {
+        if (isShowingSideline) {
+            isShowingSideline = false
             runCatching {
+                sideLineView.animate().cancel()
                 windowManager.removeViewImmediate(sideLineView)
+                sideLineView.translationX = 0f
             }.onFailure { e ->
-                logger.e("failed to remove sideline view: $e")
+                logger.e("failed to remove sideline view: ", e)
             }
         }
 
-        sidebarView.removeView(force)
-        isShowingSideline = false
+        sidebarView?.removeView() ?: logger.d("sidebarView is null")
     }
 
     private fun updateSidebarVisibility() {
