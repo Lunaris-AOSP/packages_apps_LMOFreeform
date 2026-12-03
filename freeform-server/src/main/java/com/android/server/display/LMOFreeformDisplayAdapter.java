@@ -69,7 +69,8 @@ public class LMOFreeformDisplayAdapter extends DisplayAdapter {
         synchronized (getSyncRoot()) {
             IBinder appToken = callback.asBinder();
             FreeformFlags flags = new FreeformFlags(secure, ownContentOnly, shouldShowSystemDecorations);
-	    IBinder displayToken = DisplayControl.createVirtualDisplay(name, flags.mSecure, false /* optimizeForPower */, UNIQUE_ID_PREFIX + name, refreshRate);
+            IBinder displayToken = DisplayControl.createVirtualDisplay(name, flags.mSecure,
+                    false /* optimizeForPower */, UNIQUE_ID_PREFIX + name, refreshRate);
             FreeformDisplayDevice device = new FreeformDisplayDevice(displayToken, UNIQUE_ID_PREFIX + name, width, height, densityDpi,
                     refreshRate, presentationDeadlineNanos,
                     flags, surface, new Callback(callback, mHandler), callback.asBinder());
@@ -159,7 +160,7 @@ public class LMOFreeformDisplayAdapter extends DisplayAdapter {
                               FreeformFlags flags,
                               Surface surface, Callback callback, IBinder appToken) {
 
-       super(LMOFreeformDisplayAdapter.this, displayToken, uniqueId, getContext());
+            super(LMOFreeformDisplayAdapter.this, displayToken, uniqueId, getContext());
             mName = uniqueId;
             mRefreshRate = refreshRate;
             mDisplayPresentationDeadlineNanos = presentationDeadlineNanos;
@@ -202,21 +203,21 @@ public class LMOFreeformDisplayAdapter extends DisplayAdapter {
             return false;
         }
 
-	@Override
-	public void configureSurfaceLocked(SurfaceControl.Transaction t) {
-    	    if ((mPendingChanges & PENDING_SURFACE_CHANGE) != 0) {
+        @Override
+        public void configureSurfaceLocked(SurfaceControl.Transaction t) {
+            if ((mPendingChanges & PENDING_SURFACE_CHANGE) != 0) {
                 setSurfaceLocked(t, mSurface);
                 mPendingChanges &= ~PENDING_SURFACE_CHANGE;
-    	    }
-	}
+            }
+        }
 
-	@Override
-	public void configureDisplaySizeLocked(SurfaceControl.Transaction t) {
-    	    if ((mPendingChanges & PENDING_RESIZE) != 0) {
-                t.setDisplaySize(getDisplayTokenLocked(), mWidth, mHeight);
+        @Override
+        public void configureDisplaySizeLocked(SurfaceControl.Transaction t) {
+            if ((mPendingChanges & PENDING_RESIZE) != 0) {
+                setDisplaySizeLocked(t, mWidth, mHeight);
                 mPendingChanges &= ~PENDING_RESIZE;
-    	    }
-	}
+            }
+        }
 
         @Override
         public void binderDied() {
