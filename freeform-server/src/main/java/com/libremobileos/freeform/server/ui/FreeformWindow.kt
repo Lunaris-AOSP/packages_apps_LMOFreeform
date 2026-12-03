@@ -99,6 +99,8 @@ class FreeformWindow(
     companion object {
         private const val TAG = "LMOFreeform/FreeformWindow"
         private const val FREEFORM_PACKAGE = "com.libremobileos.freeform"
+        private const val SIDEBAR_PACKAGE = "com.libremobileos.sidebar"
+        private const val ALL_APPS_ACTIVITY = "com.libremobileos.sidebar.ui.all_app.AllAppActivity"
         private const val FREEFORM_LAYOUT = "view_freeform"
         private const val ACTIONS_MENU = "freeform_window_actions"
         private const val WINDOW_DESTROY_WAIT_MS = 10000L
@@ -443,6 +445,12 @@ class FreeformWindow(
         val popupContext = ContextThemeWrapper(context, android.R.style.Theme_DeviceDefault_DayNight)
         val popup = PopupMenu(popupContext, anchor, Gravity.END)
         MenuInflater(anchor.context).inflate(menuId, popup.menu)
+        for (index in 0 until popup.menu.size()) {
+            val item = popup.menu.getItem(index)
+            if (resources.getResourceEntryName(item.itemId) == "freeform_fullscreen") {
+                item.isVisible = canEnterFullscreen
+            }
+        }
         popup.setOnMenuItemClickListener {
             when (resources.getResourceEntryName(it.itemId)) {
                 "freeform_pin" -> handleHangUp()
@@ -583,7 +591,15 @@ class FreeformWindow(
         handler.post { if (isInitialized) action() }
     }
 
+    private val isSidebarAllApps: Boolean
+        get() = appConfig.packageName == SIDEBAR_PACKAGE &&
+                appConfig.activityName == ALL_APPS_ACTIVITY
+
+    val canEnterFullscreen: Boolean
+        get() = !isSidebarAllApps
+
     fun enterFullscreen() {
+        if (!canEnterFullscreen) return
         val taskId = freeformTaskStackListener?.taskId ?: return
         if (taskId == -1) {
             Slog.e(TAG, "taskId is -1, cannot move")

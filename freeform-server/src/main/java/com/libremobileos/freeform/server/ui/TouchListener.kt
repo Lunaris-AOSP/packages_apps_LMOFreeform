@@ -109,7 +109,7 @@ class PillGestureController(
     private fun swipeAction(deltaX: Float, deltaY: Float): WindowAction? = when {
         abs(deltaY) <= abs(deltaX) -> null
         deltaY < -swipeThreshold -> WindowAction.Close
-        deltaY > swipeThreshold -> WindowAction.Fullscreen
+        deltaY > swipeThreshold && window.canEnterFullscreen -> WindowAction.Fullscreen
         else -> null
     }
 
@@ -123,7 +123,8 @@ class PillGestureController(
     private fun updateInteractiveScale(deltaY: Float) {
         val layout = window.freeformLayout ?: return
         val scaleDistance = max(layout.height, dp(180)).toFloat()
-        val scale = max(0.01f, 1f + deltaY / scaleDistance)
+        val scaleDelta = if (window.canEnterFullscreen) deltaY else deltaY.coerceAtMost(0f)
+        val scale = max(0.01f, 1f + scaleDelta / scaleDistance)
         updateWindowHostBounds(scale)
 
         layout.pivotX = layout.width / 2f
