@@ -30,6 +30,7 @@ import com.android.settingslib.spa.widget.preference.PreferenceModel
 import com.android.settingslib.spa.widget.preference.SwitchPreference
 import com.android.settingslib.spa.widget.preference.SwitchPreferenceModel
 import com.android.settingslib.spa.widget.scaffold.SettingsScaffold
+import com.libremobileos.sidebar.utils.toKey
 import com.android.settingslib.spa.widget.ui.Category
 import com.libremobileos.sidebar.R
 import com.libremobileos.sidebar.bean.SidebarAppInfo
@@ -121,7 +122,7 @@ fun SidebarSettingsPage(
                 SidebarSettingSwitch(
                     title = stringResource(R.string.sidebar_predicted_apps),
                     summary = stringResource(R.string.sidebar_predicted_apps_summary),
-                    isChecked = viewModel.getPredictedAppsEnabled(),
+                    isChecked = viewModel.isPredictedAppsEnabled(),
                     onCheckedChange = { viewModel.setPredictedAppsEnabled(it) }
                 )
             }
@@ -198,14 +199,17 @@ fun SidebarAppList(
         title = stringResource(R.string.sidebar_app_setting_label)
     ) {
         LazyColumn {
-            items(sidebarApps) { appInfo ->
+            items(
+                items = sidebarApps,
+                key = { it.toKey() }
+            ) { appInfo ->
                 SidebarAppListItem(
                     appInfo = appInfo,
                     onCheckedChange = { isChecked ->
                         if (isChecked) {
-                            viewModel.addSidebarApp(appInfo)
+                            viewModel.addPinnedApp(appInfo)
                         } else {
-                            viewModel.deleteSidebarApp(appInfo)
+                            viewModel.deletePinnedApp(appInfo)
                         }
                     }
                 )
@@ -219,9 +223,13 @@ fun SidebarAppListItem(
     appInfo: SidebarAppInfo,
     onCheckedChange: (Boolean) -> Unit
 ) {
+    val predictedSummary = stringResource(R.string.sidebar_app_suggested_summary)
     SwitchPreference(
         model = object : SwitchPreferenceModel {
             override val title = appInfo.label
+            override val summary = {
+                if (appInfo.isPredicted) predictedSummary else ""
+            }
             override val icon = @Composable {
                 Image(
                     painter = rememberDrawablePainter(appInfo.icon),
@@ -229,10 +237,8 @@ fun SidebarAppListItem(
                     modifier = Modifier.size(SettingsDimension.appIconItemSize)
                 )
             }
-            override val checked = { appInfo.isSidebarApp }
-            override val onCheckedChange: (Boolean) -> Unit = {
-                onCheckedChange(it)
-            }
+            override val checked = { appInfo.isPinned }
+            override val onCheckedChange = onCheckedChange
         },
     )
 }
