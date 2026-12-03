@@ -7,7 +7,6 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
-import com.libremobileos.freeform.server.LMOFreeformServiceHolder
 import com.libremobileos.freeform.server.ui.FreeformWindow.WindowAction
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -287,7 +286,7 @@ class ScaleTouchListener(private val window: FreeformWindow, private val isRight
                     window.showActionIcon(null)
                     freeformView.visibility = View.VISIBLE
                     veilView.visibility = View.GONE
-                    window.handler.post { window.handleHangUp() }
+                    window.postOnHandler { handleHangUp() }
                     return true
                 }
 
@@ -301,13 +300,7 @@ class ScaleTouchListener(private val window: FreeformWindow, private val isRight
                     window.freeformConfig.height = layout.layoutParams.height
                     window.makeSureFreeformInScreen()
                     window.measureScale()
-                    LMOFreeformServiceHolder.resizeFreeform(
-                        window,
-                        window.freeformConfig.freeformWidth,
-                        window.freeformConfig.freeformHeight,
-                        window.freeformConfig.densityDpi
-                    )
-                    surfaceTexture.setDefaultBufferSize(window.freeformConfig.freeformWidth, window.freeformConfig.freeformHeight)
+                    window.resizeFreeformDisplay()
                     // Delay the unveiling until after the scaling is complete
                     window.handler.postDelayed({
                         freeformView.visibility = View.VISIBLE
@@ -337,7 +330,7 @@ class HangUpGestureListener(private val window: FreeformWindow) : SimpleOnGestur
     }
 
     override fun onSingleTapUp(e: MotionEvent): Boolean {
-        window.handler.post { window.handleHangUp() }
+        window.postOnHandler { handleHangUp() }
         return true
     }
 
@@ -362,15 +355,13 @@ class HangUpGestureListener(private val window: FreeformWindow) : SimpleOnGestur
         val newX = (startX + e2.rawX - e1RawX).roundToInt()
         val newY = (startY + e2.rawY - e1RawY).roundToInt()
 
-        try {
-            window.handler.post {
-                val layout = window.freeformWindowView ?: window.freeformLayout ?: return@post
-                window.windowManager.updateViewLayout(layout, window.windowParams.apply {
-                    x = newX
-                    y = newY
-                })
-            }
-        } catch (e: Exception) {}
+        window.postOnHandler {
+            val layout = freeformWindowView ?: return@postOnHandler
+            windowManager.updateViewLayout(layout, windowParams.apply {
+                x = newX
+                y = newY
+            })
+        }
         return true
     }
 
