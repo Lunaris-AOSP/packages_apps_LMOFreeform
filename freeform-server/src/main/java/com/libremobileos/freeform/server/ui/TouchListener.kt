@@ -1,7 +1,6 @@
 package com.libremobileos.freeform.server.ui
 
 import android.annotation.SuppressLint
-import android.view.GestureDetector.SimpleOnGestureListener
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
@@ -225,10 +224,10 @@ class PillGestureController(
 class ScaleTouchListener(private val window: FreeformWindow, private val isRight: Boolean = true): View.OnTouchListener {
     private var startX = 0.0f
     private var startY = 0.0f
-    private var isPinTriggered = false
+    private var isMinimizeTriggered = false
 
     companion object {
-        private const val PIN_THRESHOLD_DP = 160
+        private const val MINIMIZE_THRESHOLD_DP = 160
         private const val MIN_WINDOW_SIZE_DP = 110
     }
 
@@ -245,7 +244,7 @@ class ScaleTouchListener(private val window: FreeformWindow, private val isRight
             MotionEvent.ACTION_DOWN -> {
                 startX = event.rawX
                 startY = event.rawY
-                isPinTriggered = false
+                isMinimizeTriggered = false
                 window.cancelPositionAnimation()
                 window.showResizeVeil()
             }
@@ -258,13 +257,13 @@ class ScaleTouchListener(private val window: FreeformWindow, private val isRight
                 val maxWidth = window.defaultDisplayWidth
                 val maxHeight = (window.defaultDisplayHeight * 0.9).roundToInt()
 
-                val pinThresholdWidth = max(dp(PIN_THRESHOLD_DP), window.freeformConfig.hangUpWidth)
-                val pinThresholdHeight = max(dp(PIN_THRESHOLD_DP), window.freeformConfig.hangUpHeight)
-                val minAllowedWidth = max(dp(MIN_WINDOW_SIZE_DP), (pinThresholdWidth * 0.75f).roundToInt())
-                val minAllowedHeight = max(dp(MIN_WINDOW_SIZE_DP), (pinThresholdHeight * 0.75f).roundToInt())
+                val minimizeThresholdWidth = max(dp(MINIMIZE_THRESHOLD_DP), window.freeformConfig.minimizeThresholdWidth)
+                val minimizeThresholdHeight = max(dp(MINIMIZE_THRESHOLD_DP), window.freeformConfig.minimizeThresholdHeight)
+                val minAllowedWidth = max(dp(MIN_WINDOW_SIZE_DP), (minimizeThresholdWidth * 0.75f).roundToInt())
+                val minAllowedHeight = max(dp(MIN_WINDOW_SIZE_DP), (minimizeThresholdHeight * 0.75f).roundToInt())
 
-                val effXDelta = if (currentWidth <= pinThresholdWidth && xDelta < 0) xDelta * 0.3f else xDelta
-                val effYDelta = if (currentHeight <= pinThresholdHeight && yDelta < 0) yDelta * 0.3f else yDelta
+                val effXDelta = if (currentWidth <= minimizeThresholdWidth && xDelta < 0) xDelta * 0.3f else xDelta
+                val effYDelta = if (currentHeight <= minimizeThresholdHeight && yDelta < 0) yDelta * 0.3f else yDelta
 
                 var targetWidth = (currentWidth + effXDelta).roundToInt()
                 var targetHeight = (currentHeight + effYDelta).roundToInt()
@@ -278,24 +277,22 @@ class ScaleTouchListener(private val window: FreeformWindow, private val isRight
                 targetHeight = targetHeight.coerceIn(minAllowedHeight.coerceAtMost(maxHeight), maxHeight)
                 window.setWindowSize(targetWidth, targetHeight)
 
-                val shouldTriggerPin = window.canPin &&
-                    (targetWidth <= pinThresholdWidth || targetHeight <= pinThresholdHeight)
-                if (shouldTriggerPin != isPinTriggered) {
-                    isPinTriggered = shouldTriggerPin
+                val shouldMinimize = window.canMinimize &&
+                    (targetWidth <= minimizeThresholdWidth || targetHeight <= minimizeThresholdHeight)
+                if (shouldMinimize != isMinimizeTriggered) {
+                    isMinimizeTriggered = shouldMinimize
                     v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                    window.showActionIcon(if (isPinTriggered) WindowAction.Pin else null)
+                    window.showActionIcon(if (isMinimizeTriggered) WindowAction.Minimize else null)
                 }
 
                 startX = event.rawX
                 startY = event.rawY
             }
             MotionEvent.ACTION_UP -> {
-                if (isPinTriggered) {
-                    isPinTriggered = false
+                if (isMinimizeTriggered) {
+                    isMinimizeTriggered = false
                     window.showActionIcon(null)
-                    window.hideResizeVeil()
-                    window.handleHangUp()
-                    window.onUserInteraction()
+                    window.toggleMinimized()
                     return true
                 }
 
@@ -314,7 +311,7 @@ class ScaleTouchListener(private val window: FreeformWindow, private val isRight
                 window.onUserInteraction()
             }
             MotionEvent.ACTION_CANCEL -> {
-                isPinTriggered = false
+                isMinimizeTriggered = false
                 window.showActionIcon(null)
                 window.restoreWindowSize()
                 window.hideResizeVeil()
@@ -324,55 +321,41 @@ class ScaleTouchListener(private val window: FreeformWindow, private val isRight
     }
 }
 
-class HangUpGestureListener(private val window: FreeformWindow) : SimpleOnGestureListener() {
-    private var startX = 0
-    private var startY = 0
-    override fun onDown(e: MotionEvent): Boolean {
-        window.cancelPositionAnimation()
-        startX = window.windowParams.x
-        startY = window.windowParams.y
-        return super.onDown(e)
-    }
+class MinimizedIconTouchListener(private val window: FreeformWindow) : View.OnTouchListener {
+    private val touchSlop = ViewConfiguration.get(window.context).scaledTouchSlop
+    private var startX = 0f
+    private var startY = 0f
+    private var startWindowY = 0
+    private var dragging = false
 
-    override fun onSingleTapUp(e: MotionEvent): Boolean {
-        window.postOnHandler { handleHangUp() }
-        return true
-    }
-
-    override fun onScroll(
-        e1: MotionEvent?,
-        e2: MotionEvent,
-        distanceX: Float,
-        distanceY: Float
-    ): Boolean {
-        if (!isValidMotionEvent(e1) || !isValidMotionEvent(e2)) {
-            return true
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouch(v: View, event: MotionEvent): Boolean {
+        if (!window.canInteract) return true
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                window.cancelPositionAnimation()
+                startX = event.rawX
+                startY = event.rawY
+                startWindowY = window.windowParams.y
+                dragging = false
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val deltaY = event.rawY - startY
+                if (dragging || abs(deltaY) > touchSlop) {
+                    dragging = true
+                    window.moveMinimizedIcon(startWindowY + deltaY.roundToInt())
+                }
+            }
+            MotionEvent.ACTION_UP -> {
+                val deltaY = event.rawY - startY
+                if (dragging) {
+                    window.moveMinimizedIcon(startWindowY + deltaY.roundToInt())
+                    window.onUserInteraction()
+                } else if (hypot(event.rawX - startX, deltaY) <= touchSlop) {
+                    v.performClick()
+                }
+            }
         }
-
-        val e1RawX = e1?.rawX ?: 0f
-        val e1RawY = e1?.rawY ?: 0f
-
-        if (!isValidCoordinate(e1RawX) || !isValidCoordinate(e1RawY) 
-                || !isValidCoordinate(e2.rawX) || !isValidCoordinate(e2.rawY)) {
-            return true
-        }
-        
-        val newX = (startX + e2.rawX - e1RawX).roundToInt()
-        val newY = (startY + e2.rawY - e1RawY).roundToInt()
-
-        window.setWindowPosition(newX, newY)
         return true
-    }
-
-    fun isValidMotionEvent(event: MotionEvent?): Boolean {
-        return event != null &&
-                !event.rawX.isNaN() &&
-                !event.rawY.isNaN() &&
-                event.rawX.isFinite() &&
-                event.rawY.isFinite()
-    }
-    
-    fun isValidCoordinate(coordinate: Float): Boolean {
-        return !coordinate.isNaN() && coordinate.isFinite()
     }
 }

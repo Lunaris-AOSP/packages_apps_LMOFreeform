@@ -162,12 +162,12 @@ class FreeformTaskStackListener(
             freeformConfig.apply {
                 val longer = max(width, height)
                 val shorter = min(width, height)
-                val pinnedLonger = max(hangUpWidth, hangUpHeight)
-                val pinnedShorter = min(hangUpWidth, hangUpHeight)
+                val thresholdLonger = max(minimizeThresholdWidth, minimizeThresholdHeight)
+                val thresholdShorter = min(minimizeThresholdWidth, minimizeThresholdHeight)
                 width = if (landscape) longer else shorter
                 height = if (landscape) shorter else longer
-                hangUpWidth = if (landscape) pinnedLonger else pinnedShorter
-                hangUpHeight = if (landscape) pinnedShorter else pinnedLonger
+                minimizeThresholdWidth = if (landscape) thresholdLonger else thresholdShorter
+                minimizeThresholdHeight = if (landscape) thresholdShorter else thresholdLonger
             }
             changeOrientation()
         }

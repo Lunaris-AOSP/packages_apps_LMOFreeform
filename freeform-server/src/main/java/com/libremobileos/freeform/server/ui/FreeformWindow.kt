@@ -20,7 +20,6 @@ import android.util.Slog
 import android.view.ContextThemeWrapper
 import android.view.Display
 import android.view.DisplayInfo
-import android.view.GestureDetector
 import android.view.Gravity
 import android.view.InputDevice
 import android.view.MenuInflater
@@ -63,9 +62,9 @@ class FreeformWindow(
     var freeformLayout: ViewGroup? = null
     var freeformWindowView: ViewGroup? = null
     var freeformView: TextureView? = null
-    private var topBarView: View? = null
     private var moveHandleIconView: ImageView? = null
-    private var bottomBarView: View? = null
+    private var minimizedIconView: View? = null
+    private var minimizedY: Int? = null
     private var actionsMenu: PopupMenu? = null
     private var veilView: ViewGroup? = null
     private val hideResizeVeilRunnable = Runnable {
@@ -108,7 +107,6 @@ class FreeformWindow(
     var defaultDisplayWidth = context.resources.displayMetrics.widthPixels
     var defaultDisplayHeight = context.resources.displayMetrics.heightPixels
     var defaultDisplayRotation = context.display.rotation
-    private val hangUpGestureListener = HangUpGestureListener(this)
     private val defaultDisplayInfo = DisplayInfo()
     @Volatile private var isClosing = false
     private var isTaskRemoved = false
@@ -153,7 +151,7 @@ class FreeformWindow(
             defaultDisplayRotation = info.rotation
             measureSize()
             actionsMenu?.dismiss()
-            changeOrientation(repositionPinnedWindow = true)
+            changeOrientation()
         }
     }
 
@@ -163,6 +161,7 @@ class FreeformWindow(
         private const val SIDEBAR_PACKAGE = "com.libremobileos.sidebar"
         private const val ALL_APPS_ACTIVITY = "com.libremobileos.sidebar.ui.all_app.AllAppActivity"
         private const val FREEFORM_LAYOUT = "view_freeform"
+        private const val MINIMIZED_LAYOUT = "view_freeform_minimized"
         private const val ACTIONS_MENU = "freeform_window_actions"
         private const val ENTER_ANIM_DURATION_MS = 500L
         private const val CLOSE_ANIM_DURATION_MS = 200L
@@ -297,7 +296,7 @@ class FreeformWindow(
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouch(view: View, event: MotionEvent): Boolean {
-        if (!canInteract || displayId == Display.INVALID_DISPLAY) return true
+        if (!canInteract || freeformConfig.isMinimized || displayId == Display.INVALID_DISPLAY) return true
         val newEvent = MotionEvent.obtain(event)
         try {
             val scaleX = freeformConfig.freeformWidth.toFloat() / view.width.coerceAtLeast(1)
@@ -366,7 +365,6 @@ class FreeformWindow(
     @SuppressLint("WrongConstant")
     private fun addFreeformView(): Boolean {
         dlog(TAG, "addFreeformView")
-        val layout = inflateChrome(resourceHolder) ?: return false
         val view = FreeformTextureView(context).apply {
             setOnTouchListener(this@FreeformWindow)
             surfaceTextureListener = this@FreeformWindow
@@ -376,7 +374,7 @@ class FreeformWindow(
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
                 val size = freeformLayout?.layoutParams
                 val limit = landscapeImeSizeLimit
-                if (size == null || limit == null || freeformConfig.isHangUp) {
+                if (size == null || limit == null || freeformConfig.isMinimized) {
                     super.onMeasure(widthMeasureSpec, heightMeasureSpec)
                     return
                 }
@@ -407,6 +405,7 @@ class FreeformWindow(
             clipChildren = false
             clipToPadding = false
         }
+        val layout = inflateChrome(resourceHolder) ?: return false
         attachChrome(windowView, layout, view)
         freeformWindowView = windowView
         windowParams.apply {
@@ -448,11 +447,16 @@ class FreeformWindow(
     @SuppressLint("ClickableViewAccessibility")
     private fun inflateChrome(resourceHolder: RemoteResourceHolder): ViewGroup? {
         val layout = resourceHolder.getLayout(FREEFORM_LAYOUT) ?: return null
+        val minimized = resourceHolder.getLayout(MINIMIZED_LAYOUT) ?: return null
+        val minimizedWidth = resourceHolder.getDimensionPixelSize("minimized_container_width") ?: return null
+        val minimizedHeight = resourceHolder.getDimensionPixelSize("minimized_container_height") ?: return null
+        minimized.layoutParams = FrameLayout.LayoutParams(minimizedWidth, minimizedHeight)
+        val minimizedImage = resourceHolder.getLayoutChildViewByTag<ImageView>(
+            minimized, "minimizedIconImage"
+        ) ?: return null
         val handle = resourceHolder.getLayoutChildViewByTag<View>(layout, "moveHandle") ?: return null
-        val topBarView = resourceHolder.getLayoutChildViewByTag<View>(layout, "topBarView") ?: return null
         val moveHandleIconView = resourceHolder.getLayoutChildViewByTag<ImageView>(layout, "moveHandleIcon") ?: return null
         val veilView = resourceHolder.getLayoutChildViewByTag<ViewGroup>(layout, "veilView") ?: return null
-        val bottomBarView = resourceHolder.getLayoutChildViewByTag<View>(layout, "bottomBarView") ?: return null
         val leftScaleView = resourceHolder.getLayoutChildViewByTag<View>(layout, "leftScaleView") ?: return null
         val rightScaleView = resourceHolder.getLayoutChildViewByTag<View>(layout, "rightScaleView") ?: return null
         val gesturePillTouchView = resourceHolder.getLayoutChildViewByTag<View>(layout, "gesturePillTouchView") ?: return null
@@ -460,9 +464,17 @@ class FreeformWindow(
         val arrowBackView = resourceHolder.getLayoutChildViewByTag<View>(layout, "arrowBack") ?: return null
         val veilAppIconView = resourceHolder.getLayoutChildViewByTag<ImageView>(layout, "veilAppIcon") ?: return null
 
-        runCatching { context.packageManager.getApplicationIcon(appConfig.packageName) }
-            .onSuccess { veilAppIconView.setImageDrawable(it) }
-            .onFailure { Slog.w(TAG, "Failed to load the resize veil icon", it) }
+        val packageManager = context.packageManager
+        val appIcon = runCatching { packageManager.getApplicationIcon(appConfig.packageName) }
+            .onFailure { Slog.w(TAG, "Failed to load the freeform app icon", it) }
+            .getOrNull()
+        veilAppIconView.setImageDrawable(appIcon)
+        minimizedImage.setImageDrawable(
+            appIcon?.constantState?.newDrawable(minimizedImage.resources)
+                ?: appIcon ?: packageManager.defaultActivityIcon
+        )
+        minimized.setOnClickListener { toggleMinimized() }
+        minimized.setOnTouchListener(MinimizedIconTouchListener(this))
         handle.setOnClickListener { showWindowActions(it) }
         handle.setOnTouchListener(MoveTouchListener(this))
         if (isGestureMode) {
@@ -477,9 +489,8 @@ class FreeformWindow(
         rightScaleView.setOnTouchListener(ScaleTouchListener(this))
 
         this.resourceHolder = resourceHolder
-        this.topBarView = topBarView
         this.moveHandleIconView = moveHandleIconView
-        this.bottomBarView = bottomBarView
+        this.minimizedIconView = minimized
         this.veilView = veilView
         return layout
     }
@@ -489,17 +500,18 @@ class FreeformWindow(
         layout.addView(view, 0, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
         ))
-        val width = if (freeformConfig.isHangUp) freeformConfig.hangUpWidth else freeformConfig.width
-        val height = if (freeformConfig.isHangUp) freeformConfig.hangUpHeight else freeformConfig.height
-        host.addView(layout, FrameLayout.LayoutParams(width, height,
-            Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM))
-        updatePinChrome()
+        host.addView(layout, FrameLayout.LayoutParams(
+            freeformConfig.width, freeformConfig.height, Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM
+        ))
+        minimizedIconView?.let { host.addView(it) }
+        updateMinimizedVisibility()
     }
 
     private fun recreateChrome() {
         if (isClosing) return
         val host = freeformWindowView ?: return
         val oldLayout = freeformLayout ?: return
+        val oldMinimizedIcon = minimizedIconView
         val view = freeformView ?: return
         val layout = inflateChrome(RemoteResourceHolder(context, FREEFORM_PACKAGE)) ?: return
         cancelPositionAnimation()
@@ -512,6 +524,7 @@ class FreeformWindow(
         try {
             oldLayout.removeView(view)
             host.removeView(oldLayout)
+            oldMinimizedIcon?.let { host.removeView(it) }
         } finally {
             keepSurfaceTexture = false
         }
@@ -522,6 +535,7 @@ class FreeformWindow(
         attachChrome(host, layout, view)
         windowParams.width = WindowManager.LayoutParams.WRAP_CONTENT
         windowParams.height = WindowManager.LayoutParams.WRAP_CONTENT
+        if (freeformConfig.isMinimized) positionMinimizedIcon()
         windowManager.updateViewLayout(host, windowParams)
         updateImeLayout()
         resizeFreeformDisplay()
@@ -576,7 +590,7 @@ class FreeformWindow(
         val imeFitTypes = systemBars or ime or WindowInsets.Type.displayCutout()
         val metrics = windowManager.currentWindowMetrics
         val bounds = metrics.bounds
-        val sizeLimit = if (!freeformConfig.isHangUp && bounds.width() > bounds.height()) {
+        val sizeLimit = if (!freeformConfig.isMinimized && bounds.width() > bounds.height()) {
             val insets = metrics.windowInsets
             if (insets.getInsets(ime).bottom > 0) {
                 val safeInsets = insets.getInsets(imeFitTypes)
@@ -622,12 +636,12 @@ class FreeformWindow(
             val item = popup.menu.getItem(index)
             when (resources.getResourceEntryName(item.itemId)) {
                 "freeform_fullscreen" -> item.isVisible = canEnterFullscreen
-                "freeform_pin" -> item.isVisible = canPin
+                "freeform_minimize" -> item.isVisible = canMinimize
             }
         }
         popup.setOnMenuItemClickListener {
             when (resources.getResourceEntryName(it.itemId)) {
-                "freeform_pin" -> handleHangUp()
+                "freeform_minimize" -> toggleMinimized()
                 "freeform_fullscreen" -> enterFullscreen()
                 "freeform_close" -> close()
                 else -> return@setOnMenuItemClickListener false
@@ -643,79 +657,69 @@ class FreeformWindow(
             .onFailure { Slog.w(TAG, "Failed to show window actions", it) }
     }
 
-    /**
-     * Called in system handler
-     */
-    @SuppressLint("ClickableViewAccessibility")
-    fun handleHangUp() {
-        if (!canInteract || !canPin) return
-        val layout = freeformWindowView ?: return
+    fun toggleMinimized() {
+        if (!canInteract || !canMinimize) return
+        val host = freeformWindowView ?: return
+        val minimizing = !freeformConfig.isMinimized
         cancelPositionAnimation()
         hideResizeVeil()
-        if (freeformConfig.isHangUp) {
-            windowParams.apply {
-                x = freeformConfig.notInHangUpX
-                y = freeformConfig.notInHangUpY
-                flags = flags or WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
-            }
+        if (minimizing && freeformView?.surfaceTexture == null) {
             restoreWindowSize()
-            windowManager.updateViewLayout(layout, windowParams)
-            freeformConfig.isHangUp = false
-            makeSureFreeformInScreen()
-        } else {
-            freeformConfig.notInHangUpX = windowParams.x
-            freeformConfig.notInHangUpY = windowParams.y
-            toHangUp()
-            freeformConfig.isHangUp = true
+            return
         }
-        updatePinChrome()
+        freeformConfig.isMinimized = minimizing
+        windowParams.width = WindowManager.LayoutParams.WRAP_CONTENT
+        windowParams.height = WindowManager.LayoutParams.WRAP_CONTENT
+        if (minimizing) {
+            freeformConfig.expandedX = windowParams.x
+            freeformConfig.expandedY = windowParams.y
+            windowParams.flags = windowParams.flags and WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM.inv()
+            positionMinimizedIcon()
+        } else {
+            windowParams.gravity = Gravity.NO_GRAVITY
+            windowParams.x = freeformConfig.expandedX
+            windowParams.y = freeformConfig.expandedY
+            windowParams.flags = windowParams.flags or WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
+            restoreWindowSize()
+        }
+        updateMinimizedVisibility()
         updateImeLayout()
+        windowManager.updateViewLayout(host, windowParams)
+        if (!minimizing) makeSureFreeformInScreen()
+        onUserInteraction()
     }
 
-    @SuppressLint("ClickableViewAccessibility")
-    private fun updatePinChrome() {
-        val pinned = freeformConfig.isHangUp
-        val chromeVisibility = if (pinned) View.GONE else View.VISIBLE
-        topBarView?.visibility = chromeVisibility
-        bottomBarView?.visibility = chromeVisibility
-        val view = freeformView ?: return
-        view.visibility = View.VISIBLE
-        if (pinned) {
-            val gestureDetector = GestureDetector(context, hangUpGestureListener)
-            view.setOnTouchListener { _, event ->
-                if (!canInteract) return@setOnTouchListener true
-                gestureDetector.onTouchEvent(event)
-                if (event.actionMasked == MotionEvent.ACTION_UP) {
-                    makeSureFreeformInScreen()
-                    onUserInteraction()
-                }
-                true
-            }
-        } else {
-            view.setOnTouchListener(this)
-        }
+    private fun updateMinimizedVisibility() {
+        val minimized = freeformConfig.isMinimized
+        freeformLayout?.visibility = if (minimized) View.GONE else View.VISIBLE
+        minimizedIconView?.visibility = if (minimized) View.VISIBLE else View.GONE
     }
 
-    /**
-     * Called in system handler
-     */
-    private fun toHangUp() {
-        val layout = freeformWindowView ?: return
-        
-        windowParams.apply {
-            x = (defaultDisplayWidth / 2 - freeformConfig.hangUpWidth / 2)
-            y = -(defaultDisplayHeight / 2 - freeformConfig.hangUpHeight / 2)
-            flags = flags and WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM.inv()
-        }
-        setWindowSize(freeformConfig.hangUpWidth, freeformConfig.hangUpHeight)
-        runCatching { windowManager.updateViewLayout(layout, windowParams) }.onFailure { Slog.e(TAG, "$it") }
+    private fun positionMinimizedIcon() {
+        val icon = minimizedIconView ?: return
+        windowParams.gravity = Gravity.RIGHT or Gravity.CENTER_VERTICAL
+        windowParams.x = -icon.paddingRight
+        windowParams.y = clampMinimizedY(minimizedY ?: (-defaultDisplayHeight * 0.35f).roundToInt())
+    }
+
+    fun moveMinimizedIcon(y: Int) {
+        if (!canInteract || !freeformConfig.isMinimized) return
+        val position = clampMinimizedY(y)
+        minimizedY = position
+        setWindowPosition(windowParams.x, position)
+    }
+
+    private fun clampMinimizedY(y: Int): Int {
+        val iconHeight = minimizedIconView?.layoutParams?.height ?: return y
+        val maxY = ((defaultDisplayHeight - iconHeight) / 2).coerceAtLeast(0)
+        return y.coerceIn(-maxY, maxY)
     }
 
     /**
      * Called in uiHandler
      */
     fun makeSureFreeformInScreen() {
-        if (!canInteract) return
+        if (!canInteract || freeformConfig.isMinimized) return
         cancelPositionAnimation()
         val size = freeformLayout?.layoutParams ?: return
         val maxX = ((defaultDisplayWidth - size.width) / 2).coerceAtLeast(0)
@@ -780,12 +784,12 @@ class FreeformWindow(
         setWindowSize(freeformConfig.width, freeformConfig.height)
     }
 
-    fun changeOrientation(repositionPinnedWindow: Boolean = false) {
+    fun changeOrientation() {
         if (!canInteract) return
-        when {
-            !freeformConfig.isHangUp -> restoreWindowSize()
-            repositionPinnedWindow -> toHangUp()
-            else -> setWindowSize(freeformConfig.hangUpWidth, freeformConfig.hangUpHeight)
+        restoreWindowSize()
+        if (freeformConfig.isMinimized) {
+            positionMinimizedIcon()
+            freeformWindowView?.let { windowManager.updateViewLayout(it, windowParams) }
         }
         updateImeLayout()
         makeSureFreeformInScreen()
@@ -808,9 +812,9 @@ class FreeformWindow(
     }
 
     enum class WindowAction(val icon: String) {
-        Close("ic_minimize"),
+        Close("ic_close"),
         Fullscreen("ic_maximize"),
-        Pin("ic_pin")
+        Minimize("ic_minimize")
     }
 
     fun showActionIcon(action: WindowAction?) {
@@ -828,9 +832,9 @@ class FreeformWindow(
                 appConfig.activityName == ALL_APPS_ACTIVITY
 
     val canEnterFullscreen: Boolean
-        get() = !isSidebarAllApps
+        get() = !isSidebarAllApps && !freeformConfig.isMinimized
 
-    val canPin: Boolean
+    val canMinimize: Boolean
         get() = !isSidebarAllApps
 
     fun enterFullscreen(onFailure: () -> Unit = {}) {

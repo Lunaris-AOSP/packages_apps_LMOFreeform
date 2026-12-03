@@ -32,7 +32,7 @@ class RemoteResourceHolder(context: Context, private val resPkg: String) {
     fun getLayout(layoutName: String): ViewGroup? {
         return try {
             val freeformLayoutId = remoteContext.resources.getIdentifier(layoutName, "layout", resPkg)
-                val r = LayoutInflater.from(remoteContext).inflate(freeformLayoutId, null, false)
+            val r = LayoutInflater.from(remoteContext).inflate(freeformLayoutId, null, false)
             if (null == r) Slog.e(TAG, "can not find layout $layoutName")
             r as ViewGroup
         } catch (e: Exception) {
@@ -52,6 +52,12 @@ class RemoteResourceHolder(context: Context, private val resPkg: String) {
             Slog.e(TAG, "getLayoutChildViewByTag", e)
             null
         }
+    }
+
+    fun getDimensionPixelSize(name: String): Int? {
+        val resources = remoteContext.resources
+        val id = resources.getIdentifier(name, "dimen", resPkg)
+        return if (id != 0) resources.getDimensionPixelSize(id) else null
     }
 
     fun getDrawable(drawableName: String): Drawable? {
