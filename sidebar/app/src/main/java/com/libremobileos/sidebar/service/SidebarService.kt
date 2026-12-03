@@ -142,6 +142,8 @@ class SidebarService : Service(), SharedPreferences.OnSharedPreferenceChangeList
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (serviceStarted) return START_STICKY
+
         userId = UserHandle.myUserId()
         if (userId != 0) {
             logger.d("not starting for non-system user $userId")
