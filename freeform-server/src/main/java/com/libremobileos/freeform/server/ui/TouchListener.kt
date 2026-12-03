@@ -271,7 +271,8 @@ class ScaleTouchListener(private val window: FreeformWindow, private val isRight
                 targetHeight = targetHeight.coerceIn(minAllowedHeight.coerceAtMost(maxHeight), maxHeight)
                 window.setWindowSize(targetWidth, targetHeight)
 
-                val shouldTriggerPin = targetWidth <= pinThresholdWidth || targetHeight <= pinThresholdHeight
+                val shouldTriggerPin = window.canPin &&
+                    (targetWidth <= pinThresholdWidth || targetHeight <= pinThresholdHeight)
                 if (shouldTriggerPin != isPinTriggered) {
                     isPinTriggered = shouldTriggerPin
                     v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)

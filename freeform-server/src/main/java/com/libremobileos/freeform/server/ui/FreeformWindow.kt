@@ -447,8 +447,9 @@ class FreeformWindow(
         MenuInflater(anchor.context).inflate(menuId, popup.menu)
         for (index in 0 until popup.menu.size()) {
             val item = popup.menu.getItem(index)
-            if (resources.getResourceEntryName(item.itemId) == "freeform_fullscreen") {
-                item.isVisible = canEnterFullscreen
+            when (resources.getResourceEntryName(item.itemId)) {
+                "freeform_fullscreen" -> item.isVisible = canEnterFullscreen
+                "freeform_pin" -> item.isVisible = canPin
             }
         }
         popup.setOnMenuItemClickListener {
@@ -471,6 +472,7 @@ class FreeformWindow(
      */
     @SuppressLint("ClickableViewAccessibility")
     fun handleHangUp() {
+        if (!canPin) return
         val layout = freeformWindowView ?: return
         val topBar = topBarView ?: return
         val bottomBar = bottomBarView ?: return
@@ -596,6 +598,9 @@ class FreeformWindow(
                 appConfig.activityName == ALL_APPS_ACTIVITY
 
     val canEnterFullscreen: Boolean
+        get() = !isSidebarAllApps
+
+    val canPin: Boolean
         get() = !isSidebarAllApps
 
     fun enterFullscreen() {
