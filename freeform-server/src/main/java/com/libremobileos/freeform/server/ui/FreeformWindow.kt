@@ -603,7 +603,10 @@ class FreeformWindow(
             runCatching {
                 if (taskId != -1) SystemServiceHolder.activityTaskManager.removeTask(taskId)
             }.onSuccess {
-                postOnHandler { removeView() }
+                postOnHandler {
+                    handler.removeCallbacks(destroyRunnable)
+                    handler.postDelayed(destroyRunnable, WINDOW_DESTROY_WAIT_MS)
+                }
             }.onFailure { exception ->
                 Slog.e(TAG, "removeTask failed: ", exception)
                 postOnHandler { destroy("window.close() fallback") }
@@ -611,25 +614,13 @@ class FreeformWindow(
         }
     }
 
-    fun removeView(runDestroy: Boolean = true) {
-        dlog(TAG, "removeView($runDestroy)")
-        handler.removeCallbacks(destroyRunnable)
-        
-        (freeformWindowView ?: freeformLayout)?.let { layout ->
-            handler.post {
-                actionsMenu?.dismiss()
-                runCatching {
-                    windowManager.removeViewImmediate(layout)
-                    dlog(TAG, "removeView success")
-                }.onFailure { exception ->
-                    Slog.e(TAG, "removeView failed $exception")
-                }
-            }
+    private fun removeView() {
+        actionsMenu?.dismiss()
+        val layout = freeformWindowView ?: return
+        if (layout.isAttachedToWindow) {
+            runCatching { windowManager.removeViewImmediate(layout) }
+                .onFailure { Slog.e(TAG, "removeView failed", it) }
         }
-        
-        // wait for onTaskRemoved(), but take it into our own hands in case its never triggered.
-        if (runDestroy)
-            handler.postDelayed(destroyRunnable, WINDOW_DESTROY_WAIT_MS)
     }
 
     @JvmOverloads
@@ -645,7 +636,6 @@ class FreeformWindow(
             return
         }
         
-        removeView(false)
         handler.removeCallbacks(destroyRunnable)
         
         freeformTaskStackListener?.let {
@@ -667,8 +657,10 @@ class FreeformWindow(
                 if (taskId != -1 && shouldRemoveTask) {
                     runCatching { SystemServiceHolder.activityTaskManager.removeTask(taskId) }
                 }
-                LMOFreeformServiceHolder.releaseFreeform(this)
+                runCatching { LMOFreeformServiceHolder.releaseFreeform(this) }
+                    .onFailure { Slog.e(TAG, "releaseFreeform failed", it) }
             } finally {
+                handler.post { removeView() }
                 workerThread.quitSafely()
             }
         }, if (delayDisplayRelease) DISPLAY_RELEASE_DELAY_MS else 0L)

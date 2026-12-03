@@ -189,11 +189,11 @@ public class LMOFreeformDisplayAdapter extends DisplayAdapter {
         }
 
         public void destroyLocked(boolean binderAlive) {
+            DisplayControl.destroyVirtualDisplay(getDisplayTokenLocked());
             if (mSurface != null) {
                 mSurface.release();
                 mSurface = null;
             }
-            DisplayControl.destroyVirtualDisplay(getDisplayTokenLocked());
             if (binderAlive) {
                 mCallback.dispatchDisplayStopped();
             }
