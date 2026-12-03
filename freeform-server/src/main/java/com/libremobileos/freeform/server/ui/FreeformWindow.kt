@@ -1,7 +1,12 @@
 package com.libremobileos.freeform.server.ui
 
 import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.graphics.Matrix
 import android.graphics.PixelFormat
 import android.graphics.SurfaceTexture
@@ -51,17 +56,34 @@ class FreeformWindow(
     val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     val windowManagerInt = LocalServices.getService(WindowManagerInternal::class.java)
     val windowParams = WindowManager.LayoutParams()
-    private val resourceHolder = RemoteResourceHolder(context, FREEFORM_PACKAGE)
+    private var resourceHolder = RemoteResourceHolder(context, FREEFORM_PACKAGE)
     var freeformLayout: ViewGroup? = null
     var freeformWindowView: ViewGroup? = null
     var freeformView: TextureView? = null
     private var topBarView: View? = null
     private var moveHandleIconView: ImageView? = null
-    private val moveHandleIcon by lazy { resourceHolder.getDrawable("ic_move_handle") }
     private var bottomBarView: View? = null
     private var actionsMenu: PopupMenu? = null
     var veilView: ViewGroup? = null
     private var displayId = Display.INVALID_DISPLAY
+    private var keepSurfaceTexture = false
+    private var restoreBufferSize = false
+    private val lastConfig = Configuration(context.resources.configuration)
+    private val configReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (isDestroyed) return
+            val config = this@FreeformWindow.context.resources.configuration
+            val changes = lastConfig.updateFrom(config)
+            if (changes and CHROME_CONFIG_CHANGES == 0) return
+            if (changes and ActivityInfo.CONFIG_DENSITY != 0 && config.densityDpi > 0) {
+                freeformConfig.densityDpi = config.densityDpi
+            }
+            runCatching { recreateChrome() }.onFailure {
+                Slog.e(TAG, "Could not refresh freeform controls", it)
+                destroy("recreateChrome failed", shouldRemoveTask = true)
+            }
+        }
+    }
     var defaultDisplayWidth = context.resources.displayMetrics.widthPixels
     var defaultDisplayHeight = context.resources.displayMetrics.heightPixels
     var defaultDisplayRotation = context.display.rotation
@@ -116,6 +138,9 @@ class FreeformWindow(
         private const val WINDOW_DESTROY_WAIT_MS = 10000L
         // Let a task finish transitioning to the default display before releasing its old display.
         private const val DISPLAY_RELEASE_DELAY_MS = 500L
+        private const val CHROME_CONFIG_CHANGES = ActivityInfo.CONFIG_UI_MODE or
+                ActivityInfo.CONFIG_DENSITY or ActivityInfo.CONFIG_FONT_SCALE or
+                ActivityInfo.CONFIG_ASSETS_PATHS
         private const val CONTROL_MODE_SETTING = "freeform_control_mode"
         private const val CONTROL_MODE_BUTTON = "Button"
         private const val CONTROL_MODE_GESTURE = "Gesture"
@@ -161,11 +186,14 @@ class FreeformWindow(
     }
 
     override fun onSurfaceTextureDestroyed(surfaceTexture: SurfaceTexture): Boolean {
-        return true
+        return !keepSurfaceTexture
     }
 
     override fun onSurfaceTextureUpdated(surfaceTexture: SurfaceTexture) {
-        //NOT USED
+        if (restoreBufferSize) {
+            restoreBufferSize = false
+            surfaceTexture.setDefaultBufferSize(freeformConfig.freeformWidth, freeformConfig.freeformHeight)
+        }
     }
 
     override fun onDisplayAdd(displayId: Int) {
@@ -290,52 +318,17 @@ class FreeformWindow(
     @SuppressLint("WrongConstant")
     private fun addFreeformView(): Boolean {
         dlog(TAG, "addFreeformView")
-        val layout = resourceHolder.getLayout(FREEFORM_LAYOUT) ?: return false
-        val handle = resourceHolder.getLayoutChildViewByTag<View>(layout, "moveHandle") ?: return false
-        topBarView = resourceHolder.getLayoutChildViewByTag(layout, "topBarView") ?: return false
-        moveHandleIconView = resourceHolder.getLayoutChildViewByTag(layout, "moveHandleIcon") ?: return false
-        veilView = resourceHolder.getLayoutChildViewByTag(layout, "veilView") ?: return false
-        bottomBarView = resourceHolder.getLayoutChildViewByTag(layout, "bottomBarView") ?: return false
-        val leftScaleView = resourceHolder.getLayoutChildViewByTag<View>(layout, "leftScaleView") ?: return false
-        val rightScaleView = resourceHolder.getLayoutChildViewByTag<View>(layout, "rightScaleView") ?: return false
-        val gesturePillTouchView = resourceHolder.getLayoutChildViewByTag<View>(layout, "gesturePillTouchView") ?: return false
-        val gesturePillView = resourceHolder.getLayoutChildViewByTag<View>(layout, "gesturePill") ?: return false
-        val arrowBackView = resourceHolder.getLayoutChildViewByTag<View>(layout, "arrowBack") ?: return false
-        val veilAppIconView = resourceHolder.getLayoutChildViewByTag<ImageView>(layout, "veilAppIcon") ?: return false
-
-        runCatching { context.packageManager.getApplicationIcon(appConfig.packageName) }
-            .onSuccess { veilAppIconView.setImageDrawable(it) }
-            .onFailure { Slog.w(TAG, "Failed to load the resize veil icon", it) }
-        handle.setOnClickListener { showWindowActions(it) }
-        handle.setOnTouchListener(MoveTouchListener(this))
-        if (isGestureMode) {
-            gesturePillTouchView.setOnClickListener { goBack() }
-            gesturePillTouchView.setOnTouchListener(PillGestureController(this, gesturePillView))
-        } else {
-            gesturePillTouchView.visibility = View.GONE
-            arrowBackView.visibility = View.VISIBLE
-            arrowBackView.setOnClickListener { goBack() }
-        }
-        leftScaleView.setOnTouchListener(ScaleTouchListener(this, false))
-        rightScaleView.setOnTouchListener(ScaleTouchListener(this))
-
+        val layout = inflateChrome(resourceHolder) ?: return false
         val view = FreeformTextureView(context).apply {
             setOnTouchListener(this@FreeformWindow)
             surfaceTextureListener = this@FreeformWindow
         }
         freeformView = view
-        layout.addView(
-            view, 0, FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-        )
-        freeformLayout = layout
         val windowView = object : FrameLayout(context) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-                val size = layout.layoutParams
+                val size = freeformLayout?.layoutParams
                 val limit = landscapeImeSizeLimit
-                if (limit == null || freeformConfig.isHangUp) {
+                if (size == null || limit == null || freeformConfig.isHangUp) {
                     super.onMeasure(widthMeasureSpec, heightMeasureSpec)
                     return
                 }
@@ -365,15 +358,8 @@ class FreeformWindow(
             }
             clipChildren = false
             clipToPadding = false
-            addView(
-                layout,
-                FrameLayout.LayoutParams(
-                    freeformConfig.width,
-                    freeformConfig.height,
-                    Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM
-                )
-            )
         }
+        attachChrome(windowView, layout, view)
         freeformWindowView = windowView
         windowParams.apply {
             type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -400,11 +386,92 @@ class FreeformWindow(
             windowManager.addView(windowView, windowParams)
             displayManager.registerDisplayListener(displayListener, handler)
             windowManagerInt.registerDisplaySecureContentListener(this)
+            context.registerReceiver(configReceiver,
+                IntentFilter(Intent.ACTION_CONFIGURATION_CHANGED), null, handler)
         }.onFailure {
             Slog.e(TAG, "addView failed: $it")
             return false
         }
         return true
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun inflateChrome(resourceHolder: RemoteResourceHolder): ViewGroup? {
+        val layout = resourceHolder.getLayout(FREEFORM_LAYOUT) ?: return null
+        val handle = resourceHolder.getLayoutChildViewByTag<View>(layout, "moveHandle") ?: return null
+        val topBarView = resourceHolder.getLayoutChildViewByTag<View>(layout, "topBarView") ?: return null
+        val moveHandleIconView = resourceHolder.getLayoutChildViewByTag<ImageView>(layout, "moveHandleIcon") ?: return null
+        val veilView = resourceHolder.getLayoutChildViewByTag<ViewGroup>(layout, "veilView") ?: return null
+        val bottomBarView = resourceHolder.getLayoutChildViewByTag<View>(layout, "bottomBarView") ?: return null
+        val leftScaleView = resourceHolder.getLayoutChildViewByTag<View>(layout, "leftScaleView") ?: return null
+        val rightScaleView = resourceHolder.getLayoutChildViewByTag<View>(layout, "rightScaleView") ?: return null
+        val gesturePillTouchView = resourceHolder.getLayoutChildViewByTag<View>(layout, "gesturePillTouchView") ?: return null
+        val gesturePillView = resourceHolder.getLayoutChildViewByTag<View>(layout, "gesturePill") ?: return null
+        val arrowBackView = resourceHolder.getLayoutChildViewByTag<View>(layout, "arrowBack") ?: return null
+        val veilAppIconView = resourceHolder.getLayoutChildViewByTag<ImageView>(layout, "veilAppIcon") ?: return null
+
+        runCatching { context.packageManager.getApplicationIcon(appConfig.packageName) }
+            .onSuccess { veilAppIconView.setImageDrawable(it) }
+            .onFailure { Slog.w(TAG, "Failed to load the resize veil icon", it) }
+        handle.setOnClickListener { showWindowActions(it) }
+        handle.setOnTouchListener(MoveTouchListener(this))
+        if (isGestureMode) {
+            gesturePillTouchView.setOnClickListener { goBack() }
+            gesturePillTouchView.setOnTouchListener(PillGestureController(this, gesturePillView))
+        } else {
+            gesturePillTouchView.visibility = View.GONE
+            arrowBackView.visibility = View.VISIBLE
+            arrowBackView.setOnClickListener { goBack() }
+        }
+        leftScaleView.setOnTouchListener(ScaleTouchListener(this, false))
+        rightScaleView.setOnTouchListener(ScaleTouchListener(this))
+
+        this.resourceHolder = resourceHolder
+        this.topBarView = topBarView
+        this.moveHandleIconView = moveHandleIconView
+        this.bottomBarView = bottomBarView
+        this.veilView = veilView
+        return layout
+    }
+
+    private fun attachChrome(host: ViewGroup, layout: ViewGroup, view: TextureView) {
+        freeformLayout = layout
+        layout.addView(view, 0, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ))
+        val width = if (freeformConfig.isHangUp) freeformConfig.hangUpWidth else freeformConfig.width
+        val height = if (freeformConfig.isHangUp) freeformConfig.hangUpHeight else freeformConfig.height
+        host.addView(layout, FrameLayout.LayoutParams(width, height,
+            Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM))
+        updatePinChrome()
+    }
+
+    private fun recreateChrome() {
+        val host = freeformWindowView ?: return
+        val oldLayout = freeformLayout ?: return
+        val view = freeformView ?: return
+        val layout = inflateChrome(RemoteResourceHolder(context, FREEFORM_PACKAGE)) ?: return
+        actionsMenu?.dismiss()
+
+        // Reuse the display's texture while moving the TextureView into the updated layout.
+        val texture = view.surfaceTexture
+        keepSurfaceTexture = true
+        try {
+            oldLayout.removeView(view)
+            host.removeView(oldLayout)
+        } finally {
+            keepSurfaceTexture = false
+        }
+        if (texture != null && view.surfaceTexture == null) {
+            view.setSurfaceTexture(texture)
+            restoreBufferSize = true
+        }
+        attachChrome(host, layout, view)
+        windowParams.width = WindowManager.LayoutParams.WRAP_CONTENT
+        windowParams.height = WindowManager.LayoutParams.WRAP_CONTENT
+        windowManager.updateViewLayout(host, windowParams)
+        updateImeLayout()
+        resizeFreeformDisplay()
     }
 
     private fun updateImeLayout() {
@@ -487,10 +554,6 @@ class FreeformWindow(
     fun handleHangUp() {
         if (!canPin) return
         val layout = freeformWindowView ?: return
-        val topBar = topBarView ?: return
-        val bottomBar = bottomBarView ?: return
-        val view = freeformView ?: return
-        
         if (freeformConfig.isHangUp) {
             windowParams.apply {
                 x = freeformConfig.notInHangUpX
@@ -499,26 +562,36 @@ class FreeformWindow(
             }
             restoreWindowSize()
             windowManager.updateViewLayout(layout, windowParams)
-            topBar.visibility = View.VISIBLE
-            bottomBar.visibility = View.VISIBLE
             freeformConfig.isHangUp = false
-            view.setOnTouchListener(this)
             makeSureFreeformInScreen()
         } else {
             freeformConfig.notInHangUpX = windowParams.x
             freeformConfig.notInHangUpY = windowParams.y
             toHangUp()
-            topBar.visibility = View.GONE
-            bottomBar.visibility = View.GONE
             freeformConfig.isHangUp = true
+        }
+        updatePinChrome()
+        updateImeLayout()
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun updatePinChrome() {
+        val pinned = freeformConfig.isHangUp
+        val chromeVisibility = if (pinned) View.GONE else View.VISIBLE
+        topBarView?.visibility = chromeVisibility
+        bottomBarView?.visibility = chromeVisibility
+        val view = freeformView ?: return
+        view.visibility = View.VISIBLE
+        if (pinned) {
             val gestureDetector = GestureDetector(context, hangUpGestureListener)
             view.setOnTouchListener { _, event ->
                 gestureDetector.onTouchEvent(event)
                 if (event.action == MotionEvent.ACTION_UP) makeSureFreeformInScreen()
                 true
             }
+        } else {
+            view.setOnTouchListener(this)
         }
-        updateImeLayout()
     }
 
     /**
@@ -598,7 +671,7 @@ class FreeformWindow(
 
     fun showActionIcon(action: WindowAction?) {
         moveHandleIconView?.setImageDrawable(
-            action?.let { resourceHolder.getDrawable(it.icon) } ?: moveHandleIcon
+            resourceHolder.getDrawable(action?.icon ?: "ic_move_handle")
         )
     }
 
@@ -676,6 +749,7 @@ class FreeformWindow(
         }
         
         displayManager.unregisterDisplayListener(displayListener)
+        runCatching { context.unregisterReceiver(configReceiver) }
         
         FreeformWindowManager.removeWindow(this)
         windowManagerInt.unregisterDisplaySecureContentListener(this)
