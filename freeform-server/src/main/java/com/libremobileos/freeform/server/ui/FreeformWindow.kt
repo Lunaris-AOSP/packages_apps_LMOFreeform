@@ -74,7 +74,7 @@ class FreeformWindow(
             .apply { start() }
     private val workerHandler = workerThread.threadHandler
     
-    private var isInitialized = false
+    private var isDestroyed = false
     private var landscapeImeSizeLimit: Size? = null
     private val updateImeLayoutRunnable = Runnable { updateImeLayout() }
 
@@ -82,7 +82,7 @@ class FreeformWindow(
         override fun onRotationChanged(rotation: Int) {
             dlog(TAG, "onRotationChanged($rotation)")
             handler.post {
-                if (!isInitialized) return@post
+                if (isDestroyed) return@post
                 defaultDisplayWidth = context.resources.displayMetrics.widthPixels
                 defaultDisplayHeight = context.resources.displayMetrics.heightPixels
                 defaultDisplayRotation = context.display.rotation
@@ -113,21 +113,17 @@ class FreeformWindow(
         private const val LEGACY_GESTURE_MODE = "1"
     }
 
-    init {
-        handler.post {
-            if (!LMOFreeformServiceHolder.ping()) {
-                Slog.e(TAG, "FreeformWindow init failed: service not running")
-                destroy("init:service not running")
-                return@post
-            }
-            Slog.i(TAG, "FreeformWindow init")
-            populateFreeformConfig()
-            if (addFreeformView()) {
-                isInitialized = true
-            } else {
-                destroy("init:addFreeform failed")
-            }
+    fun initialize() {
+        if (!LMOFreeformServiceHolder.ping()) {
+            Slog.e(TAG, "FreeformWindow init failed: service not running")
+            destroy("init:service not running")
+            return
         }
+        val added = runCatching {
+            populateFreeformConfig()
+            addFreeformView()
+        }.onFailure { Slog.e(TAG, "FreeformWindow init failed", it) }.getOrDefault(false)
+        if (!added) destroy("init:addFreeform failed")
     }
 
     override fun onDisplayPaused() {
@@ -165,7 +161,7 @@ class FreeformWindow(
     override fun onDisplayAdd(displayId: Int) {
         Slog.i(TAG, "onDisplayAdd displayId=$displayId, $appConfig")
         handler.post {
-            if (!isInitialized) return@post
+            if (isDestroyed) return@post
             this.displayId = displayId
             freeformTaskStackListener = FreeformTaskStackListener(displayId, this)
             SystemServiceHolder.activityTaskManager.registerTaskStackListener(freeformTaskStackListener)
@@ -205,7 +201,7 @@ class FreeformWindow(
 
     override fun onDisplayHasSecureWindowOnScreenChanged(displayId: Int, hasSecureWindowOnScreen: Boolean) {
         handler.post {
-            if (!isInitialized || displayId != this.displayId) return@post
+            if (isDestroyed || displayId != this.displayId) return@post
             val layout = freeformWindowView ?: return@post
             windowParams.flags = if (hasSecureWindowOnScreen) {
                 windowParams.flags or WindowManager.LayoutParams.FLAG_SECURE
@@ -590,7 +586,7 @@ class FreeformWindow(
     }
 
     fun postOnHandler(action: FreeformWindow.() -> Unit) {
-        handler.post { if (isInitialized) action() }
+        handler.post { if (!isDestroyed) action() }
     }
 
     private val isSidebarAllApps: Boolean
@@ -638,7 +634,7 @@ class FreeformWindow(
     private fun removeView() {
         actionsMenu?.dismiss()
         val layout = freeformWindowView ?: return
-        if (layout.isAttachedToWindow) {
+        if (layout.parent != null) {
             runCatching { windowManager.removeViewImmediate(layout) }
                 .onFailure { Slog.e(TAG, "removeView failed", it) }
         }
@@ -652,12 +648,11 @@ class FreeformWindow(
     ) {
         Slog.i(TAG, "destroy ${getFreeformId()}, displayId=$displayId callReason: $callReason")
         
-        if (!isInitialized) {
-            Slog.w(TAG, "destroy called on uninitialized window")
-            return
-        }
-        
+        if (isDestroyed) return
+        isDestroyed = true
+
         handler.removeCallbacks(destroyRunnable)
+        handler.removeCallbacks(updateImeLayoutRunnable)
         
         freeformTaskStackListener?.let {
             SystemServiceHolder.activityTaskManager.unregisterTaskStackListener(it)
@@ -685,7 +680,6 @@ class FreeformWindow(
                 workerThread.quitSafely()
             }
         }, if (delayDisplayRelease) DISPLAY_RELEASE_DELAY_MS else 0L)
-        isInitialized = false
     }
 
     private fun setSidebarAwarePosition() {

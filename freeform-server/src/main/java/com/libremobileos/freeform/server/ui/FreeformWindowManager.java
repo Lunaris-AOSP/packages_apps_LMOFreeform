@@ -29,6 +29,7 @@ public class FreeformWindowManager {
             oldWindow.destroy("addWindow", true);
         }
         freeformWindows.put(window.getFreeformId(), window);
+        window.initialize();
     }
 
     public static void closeWindow(String freeformId) {
