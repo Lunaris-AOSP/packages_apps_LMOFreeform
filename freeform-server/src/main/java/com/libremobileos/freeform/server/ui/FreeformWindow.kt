@@ -35,6 +35,7 @@ import android.widget.ImageView
 import android.widget.PopupMenu
 import com.android.server.LocalServices
 import com.android.server.ServiceThread
+import com.android.server.wm.LMOFreeformImeHelper
 import com.android.server.wm.WindowManagerInternal
 import com.libremobileos.freeform.ILMOFreeformDisplayCallback
 import com.libremobileos.freeform.server.Debug.dlog
@@ -66,6 +67,19 @@ class FreeformWindow(
     private var actionsMenu: PopupMenu? = null
     var veilView: ViewGroup? = null
     private var displayId = Display.INVALID_DISPLAY
+    private var hasTopFocus = false
+    private val focusChangeListener = WindowManagerInternal.WindowFocusChangeListener {
+        val focusedDisplayId = windowManagerInt.topFocusedDisplayId
+        postOnHandler {
+            val id = displayId
+            if (id == Display.INVALID_DISPLAY) return@postOnHandler
+            val focused = focusedDisplayId == id
+            if (hasTopFocus != focused) {
+                hasTopFocus = focused
+                LMOFreeformImeHelper.clearImeRequests(id)
+            }
+        }
+    }
     private var keepSurfaceTexture = false
     private var restoreBufferSize = false
     private val lastConfig = Configuration(context.resources.configuration)
@@ -386,6 +400,7 @@ class FreeformWindow(
             windowManager.addView(windowView, windowParams)
             displayManager.registerDisplayListener(displayListener, handler)
             windowManagerInt.registerDisplaySecureContentListener(this)
+            windowManagerInt.registerWindowFocusChangeListener(focusChangeListener)
             context.registerReceiver(configReceiver,
                 IntentFilter(Intent.ACTION_CONFIGURATION_CHANGED), null, handler)
         }.onFailure {
@@ -753,6 +768,7 @@ class FreeformWindow(
         
         FreeformWindowManager.removeWindow(this)
         windowManagerInt.unregisterDisplaySecureContentListener(this)
+        windowManagerInt.unregisterWindowFocusChangeListener(focusChangeListener)
 
         val taskId = freeformTaskStackListener?.taskId ?: -1
         workerHandler.postDelayed({
