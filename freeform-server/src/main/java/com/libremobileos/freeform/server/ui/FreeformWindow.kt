@@ -102,6 +102,8 @@ class FreeformWindow(
         private const val FREEFORM_LAYOUT = "view_freeform"
         private const val ACTIONS_MENU = "freeform_window_actions"
         private const val WINDOW_DESTROY_WAIT_MS = 10000L
+        // Let a task finish transitioning to the default display before releasing its old display.
+        private const val DISPLAY_RELEASE_DELAY_MS = 500L
         private const val CONTROL_MODE_SETTING = "freeform_control_mode"
         private const val CONTROL_MODE_BUTTON = "Button"
         private const val CONTROL_MODE_GESTURE = "Gesture"
@@ -630,7 +632,12 @@ class FreeformWindow(
             handler.postDelayed(destroyRunnable, WINDOW_DESTROY_WAIT_MS)
     }
 
-    fun destroy(callReason: String, shouldRemoveTask: Boolean = false) {
+    @JvmOverloads
+    fun destroy(
+        callReason: String,
+        shouldRemoveTask: Boolean = false,
+        delayDisplayRelease: Boolean = false,
+    ) {
         Slog.i(TAG, "destroy ${getFreeformId()}, displayId=$displayId callReason: $callReason")
         
         if (!isInitialized) {
@@ -655,7 +662,7 @@ class FreeformWindow(
         windowManagerInt.unregisterDisplaySecureContentListener(this)
 
         val taskId = freeformTaskStackListener?.taskId ?: -1
-        workerHandler.post {
+        workerHandler.postDelayed({
             try {
                 if (taskId != -1 && shouldRemoveTask) {
                     runCatching { SystemServiceHolder.activityTaskManager.removeTask(taskId) }
@@ -664,7 +671,7 @@ class FreeformWindow(
             } finally {
                 workerThread.quitSafely()
             }
-        }
+        }, if (delayDisplayRelease) DISPLAY_RELEASE_DELAY_MS else 0L)
         isInitialized = false
     }
 
