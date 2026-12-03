@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Matrix
 import android.graphics.PixelFormat
 import android.graphics.SurfaceTexture
+import android.hardware.display.DisplayManager
 import android.os.Handler
 import android.os.Process
 import android.provider.Settings
@@ -15,7 +16,6 @@ import android.view.Display
 import android.view.DisplayInfo
 import android.view.GestureDetector
 import android.view.Gravity
-import android.view.IRotationWatcher
 import android.view.InputDevice
 import android.view.MenuInflater
 import android.view.MotionEvent
@@ -78,21 +78,31 @@ class FreeformWindow(
     private var landscapeImeSizeLimit: Size? = null
     private val updateImeLayoutRunnable = Runnable { updateImeLayout() }
 
-    private val rotationWatcher = object : IRotationWatcher.Stub() {
-        override fun onRotationChanged(rotation: Int) {
-            dlog(TAG, "onRotationChanged($rotation)")
-            handler.post {
-                if (isDestroyed) return@post
-                defaultDisplayWidth = context.resources.displayMetrics.widthPixels
-                defaultDisplayHeight = context.resources.displayMetrics.heightPixels
-                defaultDisplayRotation = context.display.rotation
-                measureSize()
-                actionsMenu?.dismiss()
-                if (freeformConfig.isHangUp) toHangUp()
-                else changeOrientation()
-                measureScale()
-                resizeFreeformDisplay()
-            }
+    private val displayManager = context.getSystemService(DisplayManager::class.java)
+    private val displayListener = object : DisplayManager.DisplayListener {
+        private val info = DisplayInfo()
+
+        override fun onDisplayAdded(displayId: Int) {}
+
+        override fun onDisplayRemoved(displayId: Int) {}
+
+        override fun onDisplayChanged(displayId: Int) {
+            if (isDestroyed || displayId != Display.DEFAULT_DISPLAY) return
+            val display = displayManager.getDisplay(displayId) ?: return
+            if (!display.getDisplayInfo(info)) return
+            if (info.rotation == defaultDisplayRotation && info.appWidth == defaultDisplayWidth &&
+                info.appHeight == defaultDisplayHeight
+            ) return
+
+            defaultDisplayWidth = info.appWidth
+            defaultDisplayHeight = info.appHeight
+            defaultDisplayRotation = info.rotation
+            measureSize()
+            actionsMenu?.dismiss()
+            if (freeformConfig.isHangUp) toHangUp()
+            else changeOrientation()
+            measureScale()
+            resizeFreeformDisplay()
         }
     }
 
@@ -233,9 +243,13 @@ class FreeformWindow(
      * get freeform screen dimen / freeform view dimen
      */
     private fun populateFreeformConfig() {
+        if (context.display.getDisplayInfo(defaultDisplayInfo)) {
+            defaultDisplayWidth = defaultDisplayInfo.appWidth
+            defaultDisplayHeight = defaultDisplayInfo.appHeight
+            defaultDisplayRotation = defaultDisplayInfo.rotation
+        }
         measureSize()
         measureScale()
-        context.display.getDisplayInfo(defaultDisplayInfo)
         freeformConfig.apply {
             refreshRate = defaultDisplayInfo.refreshRate
             presentationDeadlineNanos = defaultDisplayInfo.presentationDeadlineNanos
@@ -384,7 +398,7 @@ class FreeformWindow(
         
         runCatching {
             windowManager.addView(windowView, windowParams)
-            SystemServiceHolder.windowManager.watchRotation(rotationWatcher, Display.DEFAULT_DISPLAY)
+            displayManager.registerDisplayListener(displayListener, handler)
             windowManagerInt.registerDisplaySecureContentListener(this)
         }.onFailure {
             Slog.e(TAG, "addView failed: $it")
@@ -661,11 +675,7 @@ class FreeformWindow(
             SystemServiceHolder.activityTaskManager.unregisterTaskStackListener(it)
         }
         
-        runCatching {
-            SystemServiceHolder.windowManager.removeRotationWatcher(rotationWatcher)
-        }.onFailure {
-            Slog.e(TAG, "Failed to remove rotation watcher", it)
-        }
+        displayManager.unregisterDisplayListener(displayListener)
         
         FreeformWindowManager.removeWindow(this)
         windowManagerInt.unregisterDisplaySecureContentListener(this)
