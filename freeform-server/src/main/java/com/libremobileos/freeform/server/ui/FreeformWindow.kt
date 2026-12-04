@@ -1,5 +1,6 @@
 package com.libremobileos.freeform.server.ui
 
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -47,7 +48,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 class FreeformWindow(
-    val handler: Handler,
+    private val handler: Handler,
     val context: Context,
     private val appConfig: AppConfig,
     val freeformConfig: FreeformConfig
@@ -66,7 +67,11 @@ class FreeformWindow(
     private var moveHandleIconView: ImageView? = null
     private var bottomBarView: View? = null
     private var actionsMenu: PopupMenu? = null
-    var veilView: ViewGroup? = null
+    private var veilView: ViewGroup? = null
+    private val hideResizeVeilRunnable = Runnable {
+        freeformView?.visibility = View.VISIBLE
+        veilView?.visibility = View.GONE
+    }
     private var displayId = Display.INVALID_DISPLAY
     private var hasTopFocus = false
     private val focusChangeListener = WindowManagerInternal.WindowFocusChangeListener {
@@ -107,6 +112,10 @@ class FreeformWindow(
     private var isClosing = false
     private var isTaskRemoved = false
     private var isEnteringFullscreen = false
+    private var positionAnimator: ValueAnimator? = null
+    val canInteract: Boolean
+        get() = !isDestroyed && !isClosing && !isEnteringFullscreen
+
     private val clearWindowAnimationsRunnable = Runnable {
         val host = freeformWindowView ?: return@Runnable
         if (!isDestroyed && !isClosing) clearWindowAnimations(host)
@@ -131,7 +140,7 @@ class FreeformWindow(
         override fun onDisplayRemoved(displayId: Int) {}
 
         override fun onDisplayChanged(displayId: Int) {
-            if (isDestroyed || displayId != Display.DEFAULT_DISPLAY) return
+            if (!canInteract || displayId != Display.DEFAULT_DISPLAY) return
             val display = displayManager.getDisplay(displayId) ?: return
             if (!display.getDisplayInfo(info)) return
             if (info.rotation == defaultDisplayRotation && info.appWidth == defaultDisplayWidth &&
@@ -143,10 +152,7 @@ class FreeformWindow(
             defaultDisplayRotation = info.rotation
             measureSize()
             actionsMenu?.dismiss()
-            if (freeformConfig.isHangUp) toHangUp()
-            else changeOrientation()
-            measureScale()
-            resizeFreeformDisplay()
+            changeOrientation(repositionPinnedWindow = true)
         }
     }
 
@@ -278,17 +284,20 @@ class FreeformWindow(
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouch(view: View, event: MotionEvent): Boolean {
+        if (!canInteract || displayId == Display.INVALID_DISPLAY) return true
         val newEvent = MotionEvent.obtain(event)
-        val size = freeformLayout?.layoutParams
-        val scaleX = freeformConfig.scale * (size?.width ?: view.width) / view.width.coerceAtLeast(1)
-        val scaleY = freeformConfig.scale * (size?.height ?: view.height) / view.height.coerceAtLeast(1)
-        val scaleMatrix = Matrix().apply {
-            setScale(scaleX, scaleY)
+        try {
+            val scaleX = freeformConfig.freeformWidth.toFloat() / view.width.coerceAtLeast(1)
+            val scaleY = freeformConfig.freeformHeight.toFloat() / view.height.coerceAtLeast(1)
+            val scaleMatrix = Matrix().apply { setScale(scaleX, scaleY) }
+            newEvent.transform(scaleMatrix)
+            newEvent.setSource(InputDevice.SOURCE_TOUCHSCREEN)
+            LMOFreeformServiceHolder.touch(newEvent, displayId)
+        } catch (e: RuntimeException) {
+            Slog.w(TAG, "Could not forward touch to display $displayId", e)
+        } finally {
+            newEvent.recycle()
         }
-        newEvent.transform(scaleMatrix)
-        newEvent.setSource(InputDevice.SOURCE_TOUCHSCREEN)
-        LMOFreeformServiceHolder.touch(newEvent, displayId)
-        newEvent.recycle()
         if (event.actionMasked == MotionEvent.ACTION_UP) onUserInteraction()
         return true
     }
@@ -480,6 +489,8 @@ class FreeformWindow(
         val oldLayout = freeformLayout ?: return
         val view = freeformView ?: return
         val layout = inflateChrome(RemoteResourceHolder(context, FREEFORM_PACKAGE)) ?: return
+        cancelPositionAnimation()
+        hideResizeVeil()
         actionsMenu?.dismiss()
 
         // Reuse the display's texture while moving the TextureView into the updated layout.
@@ -513,7 +524,7 @@ class FreeformWindow(
     }
 
     fun raise(): Boolean {
-        if (isDestroyed || isClosing || isEnteringFullscreen || actionsMenu != null) return false
+        if (!canInteract || actionsMenu != null) return false
         val host = freeformWindowView ?: return false
         if (!host.isAttachedToWindow) return false
         val view = freeformView ?: return false
@@ -543,6 +554,7 @@ class FreeformWindow(
     }
 
     private fun updateImeLayout() {
+        if (!canInteract) return
         val window = freeformWindowView ?: return
         if (!window.isAttachedToWindow) return
 
@@ -582,7 +594,7 @@ class FreeformWindow(
     }
 
     private fun showWindowActions(anchor: View) {
-        if (!anchor.isAttachedToWindow || actionsMenu != null) return
+        if (!canInteract || !anchor.isAttachedToWindow || actionsMenu != null) return
 
         val resources = anchor.resources
         val menuId = resources.getIdentifier(ACTIONS_MENU, "menu", FREEFORM_PACKAGE)
@@ -623,8 +635,10 @@ class FreeformWindow(
      */
     @SuppressLint("ClickableViewAccessibility")
     fun handleHangUp() {
-        if (!canPin) return
+        if (!canInteract || !canPin) return
         val layout = freeformWindowView ?: return
+        cancelPositionAnimation()
+        hideResizeVeil()
         if (freeformConfig.isHangUp) {
             windowParams.apply {
                 x = freeformConfig.notInHangUpX
@@ -656,6 +670,7 @@ class FreeformWindow(
         if (pinned) {
             val gestureDetector = GestureDetector(context, hangUpGestureListener)
             view.setOnTouchListener { _, event ->
+                if (!canInteract) return@setOnTouchListener true
                 gestureDetector.onTouchEvent(event)
                 if (event.actionMasked == MotionEvent.ACTION_UP) {
                     makeSureFreeformInScreen()
@@ -687,13 +702,44 @@ class FreeformWindow(
      * Called in uiHandler
      */
     fun makeSureFreeformInScreen() {
+        if (!canInteract) return
+        cancelPositionAnimation()
         val size = freeformLayout?.layoutParams ?: return
         val maxX = ((defaultDisplayWidth - size.width) / 2).coerceAtLeast(0)
         val maxY = ((defaultDisplayHeight - size.height) / 2).coerceAtLeast(0)
         val x = windowParams.x.coerceIn(-maxX, maxX)
         val y = windowParams.y.coerceIn(-maxY, maxY)
-        if (x != windowParams.x) FreeformAnimation.moveInScreenAnimator(windowParams.x, x, 300, true, this)
-        if (y != windowParams.y) FreeformAnimation.moveInScreenAnimator(windowParams.y, y, 300, false, this)
+        if (x != windowParams.x || y != windowParams.y) {
+            val animator = FreeformAnimation.moveInScreenAnimator(this, x, y, 300L)
+            positionAnimator = animator
+            animator.start()
+        }
+    }
+
+    fun cancelPositionAnimation() {
+        positionAnimator?.cancel()
+        positionAnimator = null
+    }
+
+    fun setWindowPosition(x: Int, y: Int) {
+        if (!canInteract) return
+        val host = freeformWindowView ?: return
+        if (host.parent == null) return
+        windowParams.x = x
+        windowParams.y = y
+        windowManager.updateViewLayout(host, windowParams)
+    }
+
+    fun showResizeVeil() {
+        handler.removeCallbacks(hideResizeVeilRunnable)
+        freeformView?.visibility = View.INVISIBLE
+        veilView?.visibility = View.VISIBLE
+    }
+
+    fun hideResizeVeil(delayMillis: Long = 0L) {
+        handler.removeCallbacks(hideResizeVeilRunnable)
+        if (delayMillis == 0L) hideResizeVeilRunnable.run()
+        else handler.postDelayed(hideResizeVeilRunnable, delayMillis)
     }
 
     fun setWindowSize(width: Int, height: Int) {
@@ -718,14 +764,17 @@ class FreeformWindow(
         setWindowSize(freeformConfig.width, freeformConfig.height)
     }
 
-    fun changeOrientation() {
-        if (freeformConfig.isHangUp) {
-            setWindowSize(freeformConfig.hangUpWidth, freeformConfig.hangUpHeight)
-        } else {
-            restoreWindowSize()
+    fun changeOrientation(repositionPinnedWindow: Boolean = false) {
+        if (!canInteract) return
+        when {
+            !freeformConfig.isHangUp -> restoreWindowSize()
+            repositionPinnedWindow -> toHangUp()
+            else -> setWindowSize(freeformConfig.hangUpWidth, freeformConfig.hangUpHeight)
         }
         updateImeLayout()
         makeSureFreeformInScreen()
+        measureScale()
+        resizeFreeformDisplay()
     }
 
     fun getFreeformId(): String {
@@ -733,7 +782,7 @@ class FreeformWindow(
     }
 
     fun goBack() {
-        if (displayId == Display.INVALID_DISPLAY) return
+        if (!canInteract || displayId == Display.INVALID_DISPLAY) return
         LMOFreeformServiceHolder.back(displayId)
         onUserInteraction()
     }
@@ -768,20 +817,27 @@ class FreeformWindow(
     val canPin: Boolean
         get() = !isSidebarAllApps
 
-    fun enterFullscreen() {
-        if (!canEnterFullscreen || isClosing || isEnteringFullscreen) return
-        val taskId = freeformTaskStackListener?.taskId ?: return
-        if (taskId == -1) {
-            Slog.e(TAG, "taskId is -1, cannot move")
+    fun enterFullscreen(onFailure: () -> Unit = {}) {
+        val taskId = freeformTaskStackListener?.taskId ?: -1
+        if (!canInteract || !canEnterFullscreen || taskId == -1) {
+            onFailure()
             return
         }
         isEnteringFullscreen = true
+        cancelPositionAnimation()
         workerHandler.post {
-            runCatching {
+            val moved = runCatching {
                 SystemServiceHolder.activityTaskManager.moveRootTaskToDisplay(taskId, Display.DEFAULT_DISPLAY)
-            }.onFailure {
-                Slog.e(TAG, "enterFullscreen failed", it)
-                postOnHandler { isEnteringFullscreen = false }
+            }.onFailure { Slog.e(TAG, "enterFullscreen failed", it) }.isSuccess
+            postOnHandler {
+                if (moved && freeformTaskStackListener?.taskId == taskId) {
+                    destroy("enterFullscreen", delayDisplayRelease = true)
+                } else if (isEnteringFullscreen) {
+                    isEnteringFullscreen = false
+                    displayListener.onDisplayChanged(Display.DEFAULT_DISPLAY)
+                    updateImeLayout()
+                    onFailure()
+                }
             }
         }
     }
@@ -797,8 +853,9 @@ class FreeformWindow(
 
     @JvmOverloads
     fun close(animate: Boolean = true) {
-        if (isDestroyed || isClosing || isEnteringFullscreen) return
+        if (!canInteract) return
         isClosing = true
+        cancelPositionAnimation()
         actionsMenu?.dismiss()
         val host = freeformWindowView
         if (!animate || host == null || !host.isAttachedToWindow) {
@@ -844,8 +901,20 @@ class FreeformWindow(
 
         handler.removeCallbacks(clearWindowAnimationsRunnable)
         handler.removeCallbacks(finishCloseRunnable)
-        freeformWindowView?.animate()?.cancel()
+        handler.removeCallbacks(hideResizeVeilRunnable)
         handler.removeCallbacks(updateImeLayoutRunnable)
+        cancelPositionAnimation()
+        actionsMenu?.dismiss()
+        freeformWindowView?.let { host ->
+            host.animate().cancel()
+            host.alpha = 0f
+            if (host.parent != null) {
+                windowParams.flags = windowParams.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                windowParams.windowAnimations = 0
+                runCatching { windowManager.updateViewLayout(host, windowParams) }
+                    .onFailure { Slog.w(TAG, "Could not disable input while releasing freeform display", it) }
+            }
+        }
         
         freeformTaskStackListener?.let {
             SystemServiceHolder.activityTaskManager.unregisterTaskStackListener(it)

@@ -3,14 +3,10 @@ package com.libremobileos.freeform.server.ui
 import android.app.ActivityManager
 import android.app.ITaskStackListener
 import android.content.ComponentName
-import android.os.Build
-import android.util.Slog
+import android.content.pm.ActivityInfo
 import android.view.Display
-import android.view.Surface
 import android.window.TaskSnapshot
 import com.libremobileos.freeform.server.Debug.dlog
-import com.libremobileos.freeform.server.LMOFreeformServiceHolder
-import com.libremobileos.freeform.server.SystemServiceHolder
 import kotlin.math.max
 import kotlin.math.min
 
@@ -23,10 +19,6 @@ class FreeformTaskStackListener(
 
     companion object {
         private const val TAG = "LMOFreeform/FreeformTaskStackListener"
-
-        const val PORTRAIT = 1
-        const val LANDSCAPE_1 = 0
-        const val LANDSCAPE_2 = 6
     }
 
     override fun onTaskStackChanged() {
@@ -158,31 +150,26 @@ class FreeformTaskStackListener(
     }
 
     override fun onTaskRequestedOrientationChanged(taskId: Int, requestedOrientation: Int) {
-        if (taskId == this.taskId) {
-            dlog(TAG, "onTaskRequestedOrientationChanged: $requestedOrientation")
-            window.postOnHandler {
-                val max = max(freeformConfig.width, freeformConfig.height)
-                val min = min(freeformConfig.width, freeformConfig.height)
-                val maxHangUp = max(freeformConfig.hangUpWidth, freeformConfig.hangUpHeight)
-                val minHangUp = min(freeformConfig.hangUpWidth, freeformConfig.hangUpHeight)
-                when (requestedOrientation) {
-                    PORTRAIT -> {
-                        dlog(TAG, "PORTRAIT")
-                        freeformConfig.width = min
-                        freeformConfig.height = max
-                        freeformConfig.hangUpWidth = minHangUp
-                        freeformConfig.hangUpHeight = maxHangUp
-                    }
-                    LANDSCAPE_1, LANDSCAPE_2 -> {
-                        dlog(TAG, "LANDSCAPE")
-                        freeformConfig.width = max
-                        freeformConfig.height = min
-                        freeformConfig.hangUpWidth = maxHangUp
-                        freeformConfig.hangUpHeight = minHangUp
-                    }
-                }
-                changeOrientation()
+        if (taskId != this.taskId) return
+        val landscape = when {
+            ActivityInfo.isFixedOrientationLandscape(requestedOrientation) -> true
+            ActivityInfo.isFixedOrientationPortrait(requestedOrientation) -> false
+            else -> return
+        }
+
+        window.postOnHandler {
+            if (!canInteract || this@FreeformTaskStackListener.taskId != taskId) return@postOnHandler
+            freeformConfig.apply {
+                val longer = max(width, height)
+                val shorter = min(width, height)
+                val pinnedLonger = max(hangUpWidth, hangUpHeight)
+                val pinnedShorter = min(hangUpWidth, hangUpHeight)
+                width = if (landscape) longer else shorter
+                height = if (landscape) shorter else longer
+                hangUpWidth = if (landscape) pinnedLonger else pinnedShorter
+                hangUpHeight = if (landscape) pinnedShorter else pinnedLonger
             }
+            changeOrientation()
         }
     }
 

@@ -3,27 +3,21 @@ package com.libremobileos.freeform.server.ui
 import android.animation.Animator
 import android.animation.AnimatorSet
 import android.animation.ValueAnimator
+import kotlin.math.roundToInt
 
 object FreeformAnimation {
-    fun moveInScreenAnimator(start: Int, end: Int, dur: Long, moveX: Boolean, window: FreeformWindow) {
-        val layout = window.freeformWindowView ?: window.freeformLayout ?: return
-        
-        AnimatorSet().apply {
-            play(
-                ValueAnimator.ofInt(start, end).apply {
-                    addUpdateListener {
-                        window.windowManager.updateViewLayout(
-                            layout,
-                            window.windowParams.apply {
-                                if (moveX) x = it.animatedValue as Int
-                                else y = it.animatedValue as Int
-                            }
-                        )
-                    }
-                }
-            )
-            duration = dur
-            start()
+    fun moveInScreenAnimator(window: FreeformWindow, x: Int, y: Int, durationMs: Long): ValueAnimator {
+        val startX = window.windowParams.x
+        val startY = window.windowParams.y
+        return ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = durationMs
+            addUpdateListener {
+                val progress = it.animatedFraction
+                window.setWindowPosition(
+                    startX + ((x - startX) * progress).roundToInt(),
+                    startY + ((y - startY) * progress).roundToInt(),
+                )
+            }
         }
     }
 

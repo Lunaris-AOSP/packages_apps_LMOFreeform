@@ -26,9 +26,10 @@ class MoveTouchListener(
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouch(v: View, event: MotionEvent): Boolean {
-        val layout = window.freeformWindowView ?: return false
+        if (!window.canInteract) return true
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                window.cancelPositionAnimation()
                 startX = event.rawX
                 startY = event.rawY
                 windowStartX = window.windowParams.x
@@ -40,10 +41,10 @@ class MoveTouchListener(
                 val deltaY = event.rawY - startY
                 if (!dragging && hypot(deltaX, deltaY) <= touchSlop) return true
                 dragging = true
-                window.windowManager.updateViewLayout(layout, window.windowParams.apply {
-                    x = windowStartX + deltaX.roundToInt()
-                    y = windowStartY + deltaY.roundToInt()
-                })
+                window.setWindowPosition(
+                    windowStartX + deltaX.roundToInt(),
+                    windowStartY + deltaY.roundToInt(),
+                )
             }
             MotionEvent.ACTION_UP -> {
                 if (dragging) {
@@ -76,11 +77,12 @@ class PillGestureController(
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouch(v: View, event: MotionEvent): Boolean {
-        if (finishingAction) return true
+        if (finishingAction || !window.canInteract) return true
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 startX = event.rawX
                 startY = event.rawY
+                window.cancelPositionAnimation()
                 window.freeformLayout?.animate()?.cancel()
                 updateAction(null)
                 animatePressed(true)
@@ -188,9 +190,10 @@ class PillGestureController(
             .scaleY(targetScale)
             .setDuration(90L)
             .withEndAction {
-                finishingAction = false
-                window.enterFullscreen()
-                animateBackToIdle()
+                window.enterFullscreen {
+                    finishingAction = false
+                    if (window.freeformLayout === layout) animateBackToIdle()
+                }
             }
             .start()
     }
@@ -234,8 +237,8 @@ class ScaleTouchListener(private val window: FreeformWindow, private val isRight
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouch(v: View, event: MotionEvent): Boolean {
+        if (!window.canInteract) return true
         val layout = window.freeformLayout ?: return true
-        val veilView = window.veilView ?: return true
         val freeformView = window.freeformView ?: return true
         
         when (event.actionMasked) {
@@ -243,8 +246,8 @@ class ScaleTouchListener(private val window: FreeformWindow, private val isRight
                 startX = event.rawX
                 startY = event.rawY
                 isPinTriggered = false
-                freeformView.visibility = View.INVISIBLE
-                veilView.visibility = View.VISIBLE
+                window.cancelPositionAnimation()
+                window.showResizeVeil()
             }
             MotionEvent.ACTION_MOVE -> {
                 val xDelta = if (isRight) (event.rawX - startX) else (startX - event.rawX)
@@ -290,9 +293,8 @@ class ScaleTouchListener(private val window: FreeformWindow, private val isRight
                 if (isPinTriggered) {
                     isPinTriggered = false
                     window.showActionIcon(null)
-                    freeformView.visibility = View.VISIBLE
-                    veilView.visibility = View.GONE
-                    window.postOnHandler { handleHangUp() }
+                    window.hideResizeVeil()
+                    window.handleHangUp()
                     window.onUserInteraction()
                     return true
                 }
@@ -300,19 +302,14 @@ class ScaleTouchListener(private val window: FreeformWindow, private val isRight
                 val surfaceTexture = freeformView.surfaceTexture
                 if (surfaceTexture == null) {
                     window.restoreWindowSize()
-                    freeformView.visibility = View.VISIBLE
-                    veilView.visibility = View.GONE
+                    window.hideResizeVeil()
                 } else {
                     window.freeformConfig.width = layout.layoutParams.width
                     window.freeformConfig.height = layout.layoutParams.height
                     window.makeSureFreeformInScreen()
                     window.measureScale()
                     window.resizeFreeformDisplay()
-                    // Delay the unveiling until after the scaling is complete
-                    window.handler.postDelayed({
-                        freeformView.visibility = View.VISIBLE
-                        veilView.visibility = View.GONE
-                    }, 250)
+                    window.hideResizeVeil(delayMillis = 250L)
                 }
                 window.onUserInteraction()
             }
@@ -320,8 +317,7 @@ class ScaleTouchListener(private val window: FreeformWindow, private val isRight
                 isPinTriggered = false
                 window.showActionIcon(null)
                 window.restoreWindowSize()
-                freeformView.visibility = View.VISIBLE
-                veilView.visibility = View.GONE
+                window.hideResizeVeil()
             }
         }
         return true
@@ -332,6 +328,7 @@ class HangUpGestureListener(private val window: FreeformWindow) : SimpleOnGestur
     private var startX = 0
     private var startY = 0
     override fun onDown(e: MotionEvent): Boolean {
+        window.cancelPositionAnimation()
         startX = window.windowParams.x
         startY = window.windowParams.y
         return super.onDown(e)
@@ -363,13 +360,7 @@ class HangUpGestureListener(private val window: FreeformWindow) : SimpleOnGestur
         val newX = (startX + e2.rawX - e1RawX).roundToInt()
         val newY = (startY + e2.rawY - e1RawY).roundToInt()
 
-        window.postOnHandler {
-            val layout = freeformWindowView ?: return@postOnHandler
-            windowManager.updateViewLayout(layout, windowParams.apply {
-                x = newX
-                y = newY
-            })
-        }
+        window.setWindowPosition(newX, newY)
         return true
     }
 
