@@ -79,7 +79,7 @@ class FreeformTaskStackListener(
     override fun onTaskRemoved(taskId: Int) {
         if (this.taskId == taskId) {
             dlog(TAG, "onTaskRemoved $taskId")
-            window.postOnHandler { destroy("onTaskRemoved", true) }
+            window.onTaskRemoved(taskId)
         }
     }
 

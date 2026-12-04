@@ -105,12 +105,13 @@ class FreeformWindow(
     private val hangUpGestureListener = HangUpGestureListener(this)
     private val defaultDisplayInfo = DisplayInfo()
     private var isClosing = false
+    private var isTaskRemoved = false
     private var isEnteringFullscreen = false
     private val clearWindowAnimationsRunnable = Runnable {
         val host = freeformWindowView ?: return@Runnable
         if (!isDestroyed && !isClosing) clearWindowAnimations(host)
     }
-    private val finishCloseRunnable = Runnable { destroy("close()", shouldRemoveTask = true) }
+    private val finishCloseRunnable = Runnable { destroy("close()", shouldRemoveTask = !isTaskRemoved) }
     // Keep blocking task and display operations off the window thread.
     private val workerThread =
         ServiceThread("FreeformWindow", Process.THREAD_PRIORITY_DISPLAY, false /* allowIo */)
@@ -782,6 +783,15 @@ class FreeformWindow(
                 Slog.e(TAG, "enterFullscreen failed", it)
                 postOnHandler { isEnteringFullscreen = false }
             }
+        }
+    }
+
+    fun onTaskRemoved(taskId: Int) {
+        postOnHandler {
+            if (freeformTaskStackListener?.taskId != taskId) return@postOnHandler
+            isTaskRemoved = true
+            isEnteringFullscreen = false
+            close()
         }
     }
 
