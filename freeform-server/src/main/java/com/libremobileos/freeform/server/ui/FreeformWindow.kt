@@ -30,6 +30,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.PopupMenu
@@ -103,7 +104,8 @@ class FreeformWindow(
     var defaultDisplayRotation = context.display.rotation
     private val hangUpGestureListener = HangUpGestureListener(this)
     private val defaultDisplayInfo = DisplayInfo()
-    private val destroyRunnable = Runnable { destroy("destroyRunnable", true) }
+    private var isClosing = false
+    private val finishCloseRunnable = Runnable { destroy("close()", shouldRemoveTask = true) }
     // Keep blocking task and display operations off the window thread.
     private val workerThread =
         ServiceThread("FreeformWindow", Process.THREAD_PRIORITY_DISPLAY, false /* allowIo */)
@@ -149,7 +151,9 @@ class FreeformWindow(
         private const val ALL_APPS_ACTIVITY = "com.libremobileos.sidebar.ui.all_app.AllAppActivity"
         private const val FREEFORM_LAYOUT = "view_freeform"
         private const val ACTIONS_MENU = "freeform_window_actions"
-        private const val WINDOW_DESTROY_WAIT_MS = 10000L
+        private const val CLOSE_ANIM_DURATION_MS = 200L
+        private const val CLOSE_ANIM_SCALE = 0.85f
+        private val CLOSE_ANIM_INTERPOLATOR = PathInterpolator(0.3f, 0f, 0.8f, 0.15f)
         // Let a task finish transitioning to the default display before releasing its old display.
         private const val DISPLAY_RELEASE_DELAY_MS = 500L
         private const val CHROME_CONFIG_CHANGES = ActivityInfo.CONFIG_UI_MODE or
@@ -462,6 +466,7 @@ class FreeformWindow(
     }
 
     private fun recreateChrome() {
+        if (isClosing) return
         val host = freeformWindowView ?: return
         val oldLayout = freeformLayout ?: return
         val view = freeformView ?: return
@@ -705,7 +710,7 @@ class FreeformWindow(
         get() = !isSidebarAllApps
 
     fun enterFullscreen() {
-        if (!canEnterFullscreen) return
+        if (!canEnterFullscreen || isClosing) return
         val taskId = freeformTaskStackListener?.taskId ?: return
         if (taskId == -1) {
             Slog.e(TAG, "taskId is -1, cannot move")
@@ -718,22 +723,31 @@ class FreeformWindow(
         }
     }
 
-    fun close() {
-        dlog(TAG, "close()")
-        val taskId = freeformTaskStackListener?.taskId ?: -1
-        workerHandler.post {
-            runCatching {
-                if (taskId != -1) SystemServiceHolder.activityTaskManager.removeTask(taskId)
-            }.onSuccess {
-                postOnHandler {
-                    handler.removeCallbacks(destroyRunnable)
-                    handler.postDelayed(destroyRunnable, WINDOW_DESTROY_WAIT_MS)
-                }
-            }.onFailure { exception ->
-                Slog.e(TAG, "removeTask failed: ", exception)
-                postOnHandler { destroy("window.close() fallback") }
-            }
+    @JvmOverloads
+    fun close(animate: Boolean = true) {
+        if (isDestroyed || isClosing) return
+        isClosing = true
+        actionsMenu?.dismiss()
+        val host = freeformWindowView
+        if (!animate || host == null || !host.isAttachedToWindow) {
+            finishCloseRunnable.run()
+            return
         }
+        animateCloseInPlace(host)
+    }
+
+    private fun animateCloseInPlace(host: View) {
+        // Finish even if the host detaches before the animation can call its end action.
+        handler.postDelayed(finishCloseRunnable, CLOSE_ANIM_DURATION_MS * 2)
+        host.animate().cancel()
+        host.animate()
+            .scaleX(CLOSE_ANIM_SCALE)
+            .scaleY(CLOSE_ANIM_SCALE)
+            .alpha(0f)
+            .setDuration(CLOSE_ANIM_DURATION_MS)
+            .setInterpolator(CLOSE_ANIM_INTERPOLATOR)
+            .withEndAction { finishCloseRunnable.run() }
+            .start()
     }
 
     private fun removeView() {
@@ -756,7 +770,8 @@ class FreeformWindow(
         if (isDestroyed) return
         isDestroyed = true
 
-        handler.removeCallbacks(destroyRunnable)
+        handler.removeCallbacks(finishCloseRunnable)
+        freeformWindowView?.animate()?.cancel()
         handler.removeCallbacks(updateImeLayoutRunnable)
         
         freeformTaskStackListener?.let {

@@ -167,7 +167,7 @@ class PillGestureController(
             .withEndAction {
                 finishingAction = false
                 resetWindowHostBounds()
-                window.close()
+                window.close(animate = false)
             }
             .start()
     }
