@@ -46,8 +46,12 @@ class MoveTouchListener(
                 })
             }
             MotionEvent.ACTION_UP -> {
-                if (dragging) window.makeSureFreeformInScreen()
-                else if (hypot(event.rawX - startX, event.rawY - startY) <= touchSlop) v.performClick()
+                if (dragging) {
+                    window.makeSureFreeformInScreen()
+                    window.onUserInteraction()
+                } else if (hypot(event.rawX - startX, event.rawY - startY) <= touchSlop) {
+                    v.performClick()
+                }
             }
             MotionEvent.ACTION_CANCEL -> if (dragging) window.makeSureFreeformInScreen()
         }
@@ -289,6 +293,7 @@ class ScaleTouchListener(private val window: FreeformWindow, private val isRight
                     freeformView.visibility = View.VISIBLE
                     veilView.visibility = View.GONE
                     window.postOnHandler { handleHangUp() }
+                    window.onUserInteraction()
                     return true
                 }
 
@@ -309,6 +314,7 @@ class ScaleTouchListener(private val window: FreeformWindow, private val isRight
                         veilView.visibility = View.GONE
                     }, 250)
                 }
+                window.onUserInteraction()
             }
             MotionEvent.ACTION_CANCEL -> {
                 isPinTriggered = false

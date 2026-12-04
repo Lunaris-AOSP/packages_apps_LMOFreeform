@@ -105,6 +105,11 @@ class FreeformWindow(
     private val hangUpGestureListener = HangUpGestureListener(this)
     private val defaultDisplayInfo = DisplayInfo()
     private var isClosing = false
+    private var isEnteringFullscreen = false
+    private val clearWindowAnimationsRunnable = Runnable {
+        val host = freeformWindowView ?: return@Runnable
+        if (!isDestroyed && !isClosing) clearWindowAnimations(host)
+    }
     private val finishCloseRunnable = Runnable { destroy("close()", shouldRemoveTask = true) }
     // Keep blocking task and display operations off the window thread.
     private val workerThread =
@@ -151,6 +156,7 @@ class FreeformWindow(
         private const val ALL_APPS_ACTIVITY = "com.libremobileos.sidebar.ui.all_app.AllAppActivity"
         private const val FREEFORM_LAYOUT = "view_freeform"
         private const val ACTIONS_MENU = "freeform_window_actions"
+        private const val ENTER_ANIM_DURATION_MS = 500L
         private const val CLOSE_ANIM_DURATION_MS = 200L
         private const val CLOSE_ANIM_SCALE = 0.85f
         private val CLOSE_ANIM_INTERPOLATOR = PathInterpolator(0.3f, 0f, 0.8f, 0.15f)
@@ -282,6 +288,7 @@ class FreeformWindow(
         newEvent.setSource(InputDevice.SOURCE_TOUCHSCREEN)
         LMOFreeformServiceHolder.touch(newEvent, displayId)
         newEvent.recycle()
+        if (event.actionMasked == MotionEvent.ACTION_UP) onUserInteraction()
         return true
     }
 
@@ -402,6 +409,7 @@ class FreeformWindow(
         
         runCatching {
             windowManager.addView(windowView, windowParams)
+            handler.postDelayed(clearWindowAnimationsRunnable, ENTER_ANIM_DURATION_MS)
             displayManager.registerDisplayListener(displayListener, handler)
             windowManagerInt.registerDisplaySecureContentListener(this)
             windowManagerInt.registerWindowFocusChangeListener(focusChangeListener)
@@ -494,6 +502,45 @@ class FreeformWindow(
         resizeFreeformDisplay()
     }
 
+    private fun clearWindowAnimations(host: View) {
+        if (windowParams.windowAnimations == 0) return
+        windowParams.windowAnimations = 0
+        if (host.parent != null) {
+            runCatching { windowManager.updateViewLayout(host, windowParams) }
+                .onFailure { Slog.w(TAG, "Could not clear freeform window animations", it) }
+        }
+    }
+
+    fun raise(): Boolean {
+        if (isDestroyed || isClosing || isEnteringFullscreen || actionsMenu != null) return false
+        val host = freeformWindowView ?: return false
+        if (!host.isAttachedToWindow) return false
+        val view = freeformView ?: return false
+        val texture = view.surfaceTexture ?: return false
+
+        handler.removeCallbacks(clearWindowAnimationsRunnable)
+        clearWindowAnimations(host)
+        keepSurfaceTexture = true
+        try {
+            windowManager.removeViewImmediate(host)
+        } catch (e: Exception) {
+            Slog.e(TAG, "Could not detach freeform window to raise it", e)
+            return false
+        } finally {
+            keepSurfaceTexture = false
+        }
+
+        return runCatching {
+            view.setSurfaceTexture(texture)
+            restoreBufferSize = true
+            windowManager.addView(host, windowParams)
+        }.onFailure {
+            Slog.e(TAG, "Could not reattach freeform window", it)
+            texture.release()
+            destroy("raise failed", shouldRemoveTask = true)
+        }.isSuccess
+    }
+
     private fun updateImeLayout() {
         val window = freeformWindowView ?: return
         if (!window.isAttachedToWindow) return
@@ -561,7 +608,10 @@ class FreeformWindow(
             }
             true
         }
-        popup.setOnDismissListener { actionsMenu = null }
+        popup.setOnDismissListener {
+            actionsMenu = null
+            onUserInteraction()
+        }
         runCatching { popup.show() }
             .onSuccess { actionsMenu = popup }
             .onFailure { Slog.w(TAG, "Failed to show window actions", it) }
@@ -606,7 +656,10 @@ class FreeformWindow(
             val gestureDetector = GestureDetector(context, hangUpGestureListener)
             view.setOnTouchListener { _, event ->
                 gestureDetector.onTouchEvent(event)
-                if (event.action == MotionEvent.ACTION_UP) makeSureFreeformInScreen()
+                if (event.actionMasked == MotionEvent.ACTION_UP) {
+                    makeSureFreeformInScreen()
+                    onUserInteraction()
+                }
                 true
             }
         } else {
@@ -681,6 +734,11 @@ class FreeformWindow(
     fun goBack() {
         if (displayId == Display.INVALID_DISPLAY) return
         LMOFreeformServiceHolder.back(displayId)
+        onUserInteraction()
+    }
+
+    fun onUserInteraction() {
+        postOnHandler { FreeformWindowManager.raiseWindow(this) }
     }
 
     enum class WindowAction(val icon: String) {
@@ -710,22 +768,26 @@ class FreeformWindow(
         get() = !isSidebarAllApps
 
     fun enterFullscreen() {
-        if (!canEnterFullscreen || isClosing) return
+        if (!canEnterFullscreen || isClosing || isEnteringFullscreen) return
         val taskId = freeformTaskStackListener?.taskId ?: return
         if (taskId == -1) {
             Slog.e(TAG, "taskId is -1, cannot move")
             return
         }
+        isEnteringFullscreen = true
         workerHandler.post {
             runCatching {
                 SystemServiceHolder.activityTaskManager.moveRootTaskToDisplay(taskId, Display.DEFAULT_DISPLAY)
-            }.onFailure { Slog.e(TAG, "enterFullscreen failed", it) }
+            }.onFailure {
+                Slog.e(TAG, "enterFullscreen failed", it)
+                postOnHandler { isEnteringFullscreen = false }
+            }
         }
     }
 
     @JvmOverloads
     fun close(animate: Boolean = true) {
-        if (isDestroyed || isClosing) return
+        if (isDestroyed || isClosing || isEnteringFullscreen) return
         isClosing = true
         actionsMenu?.dismiss()
         val host = freeformWindowView
@@ -770,6 +832,7 @@ class FreeformWindow(
         if (isDestroyed) return
         isDestroyed = true
 
+        handler.removeCallbacks(clearWindowAnimationsRunnable)
         handler.removeCallbacks(finishCloseRunnable)
         freeformWindowView?.animate()?.cancel()
         handler.removeCallbacks(updateImeLayoutRunnable)
