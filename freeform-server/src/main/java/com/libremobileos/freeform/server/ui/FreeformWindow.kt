@@ -73,6 +73,7 @@ class FreeformWindow(
         veilView?.visibility = View.GONE
     }
     private var displayId = Display.INVALID_DISPLAY
+    private var displayRequested = false
     private var hasTopFocus = false
     private val focusChangeListener = WindowManagerInternal.WindowFocusChangeListener {
         val focusedDisplayId = windowManagerInt.topFocusedDisplayId
@@ -109,7 +110,7 @@ class FreeformWindow(
     var defaultDisplayRotation = context.display.rotation
     private val hangUpGestureListener = HangUpGestureListener(this)
     private val defaultDisplayInfo = DisplayInfo()
-    private var isClosing = false
+    @Volatile private var isClosing = false
     private var isTaskRemoved = false
     private var isEnteringFullscreen = false
     private var positionAnimator: ValueAnimator? = null
@@ -127,7 +128,7 @@ class FreeformWindow(
             .apply { start() }
     private val workerHandler = workerThread.threadHandler
     
-    private var isDestroyed = false
+    @Volatile private var isDestroyed = false
     private var landscapeImeSizeLimit: Size? = null
     private val updateImeLayoutRunnable = Runnable { updateImeLayout() }
 
@@ -205,11 +206,24 @@ class FreeformWindow(
     }
 
     override fun onSurfaceTextureAvailable(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
-        dlog(TAG, "onSurfaceTextureAvailable width:$width height:$height")
-        if (displayId < 0) {
-            LMOFreeformServiceHolder.createDisplay(freeformConfig, appConfig, Surface(surfaceTexture), this)
-        }
+        if (isDestroyed || isClosing) return
         surfaceTexture.setDefaultBufferSize(freeformConfig.freeformWidth, freeformConfig.freeformHeight)
+        if (displayRequested) return
+        displayRequested = true
+        val config = freeformConfig.copy()
+        val surface = Surface(surfaceTexture)
+        workerHandler.post {
+            if (isDestroyed || isClosing) {
+                surface.release()
+                return@post
+            }
+            runCatching { LMOFreeformServiceHolder.createDisplay(config, appConfig, surface, this) }
+                .onFailure {
+                    surface.release()
+                    Slog.e(TAG, "Could not create the freeform display", it)
+                    postOnHandler { destroy("createDisplay failed") }
+                }
+        }
     }
 
     override fun onSurfaceTextureSizeChanged(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
@@ -228,44 +242,43 @@ class FreeformWindow(
     }
 
     override fun onDisplayAdd(displayId: Int) {
-        Slog.i(TAG, "onDisplayAdd displayId=$displayId, $appConfig")
-        handler.post {
-            if (isDestroyed) return@post
+        postOnHandler {
+            if (isClosing || this.displayId != Display.INVALID_DISPLAY) return@postOnHandler
+            if (displayId == Display.INVALID_DISPLAY) {
+                destroy("Display unavailable")
+                return@postOnHandler
+            }
             this.displayId = displayId
-            freeformTaskStackListener = FreeformTaskStackListener(displayId, this)
-            SystemServiceHolder.activityTaskManager.registerTaskStackListener(freeformTaskStackListener)
-            if (appConfig.taskId != -1) {
-                dlog(TAG, "moving taskId=${appConfig.taskId} to freeform display")
-                freeformTaskStackListener!!.taskId = appConfig.taskId
-                runCatching {
-                    // TODO: find a new way for this since getTaskDescription was removed in fwb commit a7cae90a991e
-                    // if (SystemServiceHolder.activityTaskManager.getTaskDescription(appConfig.taskId) == null) {
-                    //     throw Exception("stale task")
-                    // }
-                    SystemServiceHolder.activityTaskManager.moveRootTaskToDisplay(appConfig.taskId, displayId)
-                }
-                .onFailure { e ->
-                    Slog.e(TAG, "failed to move task ${appConfig.taskId}: $e, fallback to startApp")
-                    startApp()
-                }
-            } else if (appConfig.userId == -100) {
-                if (appConfig.pendingIntent == null) destroy("onDisplayAdd:userId=-100, but pendingIntent is null")
-                else {
-                    LMOFreeformServiceHolder.startPendingIntent(appConfig.pendingIntent, displayId)
-                }
-            } else {
-                startApp()
+            val listener = FreeformTaskStackListener(displayId, this)
+            freeformTaskStackListener = listener
+            workerHandler.post {
+                if (isDestroyed || isClosing) return@post
+                val launched = runCatching { launchOnDisplay(displayId, listener) }
+                    .onFailure { Slog.e(TAG, "Could not launch the freeform task", it) }
+                    .getOrDefault(false)
+                if (!launched) postOnHandler { destroy("startApp failed") }
             }
         }
     }
 
-    private fun startApp() {
-        if (displayId == Display.INVALID_DISPLAY) {
-            Slog.e(TAG, "cannot startApp: displayId not yet set!")
-            return
+    private fun launchOnDisplay(displayId: Int, listener: FreeformTaskStackListener): Boolean {
+        val taskManager = SystemServiceHolder.activityTaskManager
+        taskManager.registerTaskStackListener(listener)
+        if (appConfig.taskId != -1) {
+            listener.taskId = appConfig.taskId
+            val moved = runCatching {
+                taskManager.moveRootTaskToDisplay(appConfig.taskId, displayId)
+            }.onFailure { Slog.w(TAG, "Could not move task ${appConfig.taskId} to display $displayId", it) }
+                .isSuccess
+            if (moved) return true
+            listener.taskId = -1
         }
-        if (LMOFreeformServiceHolder.startApp(context, appConfig, displayId).not())
-            destroy("startApp failed")
+        if (isDestroyed || isClosing) return false
+        if (appConfig.userId == -100) {
+            val pendingIntent = appConfig.pendingIntent ?: return false
+            return LMOFreeformServiceHolder.startPendingIntent(pendingIntent, displayId)
+        }
+        return LMOFreeformServiceHolder.startApp(context, appConfig, displayId)
     }
 
     override fun onDisplayHasSecureWindowOnScreenChanged(displayId: Int, hasSecureWindowOnScreen: Boolean) {
@@ -756,7 +769,10 @@ class FreeformWindow(
         val densityDpi = freeformConfig.densityDpi
         freeformView?.surfaceTexture?.setDefaultBufferSize(width, height)
         workerHandler.post {
-            LMOFreeformServiceHolder.resizeFreeform(this, width, height, densityDpi)
+            if (!isDestroyed) {
+                runCatching { LMOFreeformServiceHolder.resizeFreeform(this, width, height, densityDpi) }
+                    .onFailure { Slog.e(TAG, "Could not resize the freeform display", it) }
+            }
         }
     }
 
@@ -915,11 +931,7 @@ class FreeformWindow(
                     .onFailure { Slog.w(TAG, "Could not disable input while releasing freeform display", it) }
             }
         }
-        
-        freeformTaskStackListener?.let {
-            SystemServiceHolder.activityTaskManager.unregisterTaskStackListener(it)
-        }
-        
+
         displayManager.unregisterDisplayListener(displayListener)
         runCatching { context.unregisterReceiver(configReceiver) }
         
@@ -927,9 +939,14 @@ class FreeformWindow(
         windowManagerInt.unregisterDisplaySecureContentListener(this)
         windowManagerInt.unregisterWindowFocusChangeListener(focusChangeListener)
 
-        val taskId = freeformTaskStackListener?.taskId ?: -1
+        val listener = freeformTaskStackListener
         workerHandler.postDelayed({
             try {
+                if (listener != null) {
+                    runCatching { SystemServiceHolder.activityTaskManager.unregisterTaskStackListener(listener) }
+                        .onFailure { Slog.w(TAG, "Could not unregister the freeform task listener", it) }
+                }
+                val taskId = listener?.taskId ?: -1
                 if (taskId != -1 && shouldRemoveTask) {
                     runCatching { SystemServiceHolder.activityTaskManager.removeTask(taskId) }
                 }

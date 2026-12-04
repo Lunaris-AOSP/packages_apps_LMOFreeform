@@ -2,6 +2,7 @@ package com.libremobileos.freeform.server;
 
 import static com.libremobileos.freeform.server.Debug.dlog;
 
+import android.app.ActivityManager;
 import android.app.ActivityThread;
 import android.app.IApplicationThread;
 import android.annotation.SuppressLint;
@@ -84,7 +85,7 @@ public class LMOFreeformServiceHolder {
         }
     }
 
-    public static void startPendingIntent(PendingIntent pendingIntent, int displayId) {
+    public static boolean startPendingIntent(PendingIntent pendingIntent, int displayId) {
         ActivityOptions activityOptions = ActivityOptions.makeBasic();
         activityOptions.setLaunchDisplayId(displayId);
         activityOptions.setCallerDisplayId(displayId);
@@ -92,7 +93,7 @@ public class LMOFreeformServiceHolder {
         final IApplicationThread app = ActivityThread.currentActivityThread()
                     .getApplicationThread();
         try {
-            SystemServiceHolder.activityManager.sendIntentSender(
+            int result = SystemServiceHolder.activityManager.sendIntentSender(
                     app,
                     pendingIntent.getTarget(),
                     pendingIntent.getWhitelistToken(),
@@ -103,8 +104,10 @@ public class LMOFreeformServiceHolder {
                     null,
                     activityOptions.toBundle()
             );
+            return ActivityManager.isStartResultSuccessful(result);
         } catch (RemoteException e) {
             Slog.e(TAG, "startPendingIntent failed!", e);
+            return false;
         }
     }
 
