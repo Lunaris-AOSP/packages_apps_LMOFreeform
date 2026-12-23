@@ -1,0 +1,10 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">LMOFreeform</string>
+    <string name="freeform_window_controls">Điều khiển cửa sổ</string>
+    <string name="freeform_back">Quay lại</string>
+    <string name="freeform_minimize">Thu nhỏ</string>
+    <string name="freeform_restore_window">Khôi phục cửa sổ</string>
+    <string name="freeform_fullscreen">Mở toàn màn hình</string>
+    <string name="freeform_close">Đóng</string>
+</resources>
